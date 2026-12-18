@@ -3,9 +3,16 @@
 
 全部假目标（不可达端口），零真实 ssh/隧道接触（红线：测试不碰在用隧道）。
 """
+import os
 import sys
 import time
 from pathlib import Path
+
+from _cleanup import rmtree_cleanup, scratch_dir  # noqa: E402
+
+_TMP = scratch_dir("ocx-tunnel-heal-")
+os.environ["OPENCODEX_HELPER_DATA_DIR"] = _TMP
+os.environ["OPENCODEX_HELPER_CONFIG"] = str(Path(_TMP) / "config.json")
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -140,5 +147,6 @@ hdr = [ln for ln in open("src/template/tunnel_kit/tunnel_kit.py", encoding="utf-
 check("借条件 VER=0.1.2（kit 头型 TEMPLATE-MODULE）",
       bool(hdr) and "0.1.2" in hdr[0] and "TEMPLATE-MODULE" in hdr[0], hdr)
 
+check("temp dir cleaned up (no %TEMP% leak)", rmtree_cleanup(_TMP), str(_TMP))
 print("TUNNEL HEAL TEST " + ("FAILED: " + ",".join(FAILS) if FAILS else "OK"), flush=True)
 sys.exit(1 if FAILS else 0)

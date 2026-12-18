@@ -71,8 +71,8 @@ DEFAULT_CONFIG = {
     "dashboard_url": "http://127.0.0.1:10100",
     "ocx_cmd": "",
     "opencodex_home": "",
-    # G4.2 条款 5：退出清理勾选，持久化、默认不勾——不勾 = 只停本工具启动的
-    # 隧道（OWNED），外部手动启动的隧道不受影响（有界清理，条款 3/4）
+    "start_tunnels_with_service": True,
+    # 退出清理勾选：默认关闭，仅在勾选时终止本进程启动的隧道句柄
     "quit_stop_tunnels": False,
 }
 
@@ -155,24 +155,53 @@ CFG = load_config()
 # 语言在配置读取之后、任何 t() 之前初始化（auto 跟随 Windows UI 语言）。
 i18n.init(i18n.load_language_from_config(CONFIG_PATH))
 
+_config_lock = threading.RLock()
+
+
 def save_config():
-    try:
-        data = {
-            "targets": CFG["targets"],
-            "local_port": CFG.get("local_port", 10100),
-            "probe_interval_sec": CFG.get("probe_interval_sec", 600),
-            "ssh_connect_timeout_sec": CFG.get("ssh_connect_timeout_sec", 6),
-            "probe_timeout_sec": CFG.get("probe_timeout_sec", 4),
-            "dashboard_url": CFG.get("dashboard_url", "http://127.0.0.1:10100"),
-            "ocx_cmd": CFG.get("ocx_cmd", ""),
-            "opencodex_home": CFG.get("opencodex_home", ""),
-            # G4.2 条款 5：勾选持久化随 save_config 走——漏写会让任何一次存盘
-            # （改间隔/加目标等）把用户勾选抹回默认 False
-            "quit_stop_tunnels": bool(CFG.get("quit_stop_tunnels", False)),
-        }
-        CONFIG_PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    except Exception as e:
-        _log(f"save config failed: {e}")
+    """带锁原子写配置：保留磁盘已有键（如 language 及未知键），经临时文件替换落盘。"""
+    with _config_lock:
+        tmp_name = None
+        try:
+            CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+            data = {}
+            if CONFIG_PATH.is_file():
+                try:
+                    existing = json.loads(CONFIG_PATH.read_text(encoding="utf-8-sig"))
+                    if isinstance(existing, dict):
+                        data.update(existing)
+                except Exception:
+                    pass
+            data.update({
+                "targets": CFG["targets"],
+                "local_port": CFG.get("local_port", 10100),
+                "probe_interval_sec": CFG.get("probe_interval_sec", 600),
+                "ssh_connect_timeout_sec": CFG.get("ssh_connect_timeout_sec", 6),
+                "probe_timeout_sec": CFG.get("probe_timeout_sec", 4),
+                "dashboard_url": CFG.get("dashboard_url", "http://127.0.0.1:10100"),
+                "ocx_cmd": CFG.get("ocx_cmd", ""),
+                "opencodex_home": CFG.get("opencodex_home", ""),
+                "start_tunnels_with_service": bool(CFG.get("start_tunnels_with_service", True)),
+                "quit_stop_tunnels": bool(CFG.get("quit_stop_tunnels", False)),
+            })
+            if "language" in CFG and CFG["language"]:
+                data["language"] = CFG["language"]
+            fd, tmp_name = tempfile.mkstemp(
+                prefix=CONFIG_PATH.name + ".", suffix=".tmp", dir=str(CONFIG_PATH.parent)
+            )
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_name, str(CONFIG_PATH))
+            tmp_name = None
+        except Exception as e:
+            if tmp_name:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+            _log(f"save config failed: {e}")
 
 # ---------------- 工具 ----------------
 HOME_DIR = str(Path.home())
@@ -238,11 +267,10 @@ def _heal_key_only(t):
 
 
 def ensure_target_healed(t):
-    """监控循环里调：probe 失败连续 confirm_n 次 → 退避门后重连（幂等 start_target）。
+    """监控循环里调：probe 失败连续 confirm_n 次后按退避门重连（幂等 start_target）。
 
-    返回 None（纯副作用函数）：状态写 _state、日志走 _log；密码型/退避未到 → 只计数不动手。
-    退避为 完整序列（修复，09-29）：30s 起步 → 每次失败重连 ×2 → 600s 封顶 →
-    成功即复位（probe 恢复时 monitor_loop 清 streak 处同步复位）。
+    返回 bool：本次触发重连且成功返回 True（同时复位连续失败计数与退避），其余返回 False。
+    密码型目标不自动弹窗重连，仅累加计数。
     """
     key = target_key(t)
     h = _heal.setdefault(key, {"streak": 0, "next_retry": 0.0})
@@ -250,20 +278,23 @@ def ensure_target_healed(t):
     h["streak"] += 1
     if h["streak"] < tunnel_kit.DEFAULTS["confirm_n"]:
         _log(f"heal {t['name']}: unconfirmed ({h['streak']}/{tunnel_kit.DEFAULTS['confirm_n']})")
-        return
+        return False
     if not _heal_key_only(t):
         _log(f"heal {t['name']}: password target, auto-reconnect skipped (would prompt)")
-        return
+        return False
     if time.monotonic() < h["next_retry"]:
-        return
+        return False
     h["next_retry"] = time.monotonic() + h["backoff"]
     _log(f"heal {t['name']}: confirmed dead, reconnecting (backoff {h['backoff']:.0f}s)")
     ok, msg = start_target(t)
     if ok:
+        h["streak"] = 0
         h["backoff"] = tunnel_kit.DEFAULTS["backoff_start_s"]
+        h["next_retry"] = time.monotonic() + h["backoff"]
     else:
         h["backoff"] = min(h["backoff"] * 2, tunnel_kit.DEFAULTS["backoff_max_s"])
     _log(f"heal {t['name']}: reconnect ok={ok} ({msg}, next backoff {h['backoff']:.0f}s)")
+    return bool(ok)
 
 def enabled_targets():
     return [t for t in CFG["targets"] if t.get("enabled", True)]
@@ -382,10 +413,18 @@ def kill_target_procs(t):
             _log(f"stop target {t['name']}: owned tunnel terminate failed ({exc})")
 
 def ensure_plink_hostkey(t, pw):
+    """首次使用 plink 连接目标时自动确认主机密钥，以参数列表传参避免 shell 解释。"""
     if not PLINK_PATH.exists():
         return
-    cmd = f'echo y | "{PLINK_PATH}" -pw {shlex.quote(pw)} -P {t.get("port",22)} {shlex.quote(conn_str(t))} "true"'
-    run_hidden(cmd, shell=True, capture_output=True, text=True, timeout=20)
+    cmd = [
+        str(PLINK_PATH), "-pw", pw,
+        "-P", str(t.get("port", 22)),
+        conn_str(t), "true",
+    ]
+    try:
+        run_hidden(cmd, input="y\n", capture_output=True, text=True, timeout=20)
+    except Exception as exc:
+        _log(f"ensure_plink_hostkey failed ({t.get('name', '?')}): {exc}")
 
 def start_target(t):
     key = target_key(t)
@@ -402,12 +441,10 @@ def start_target(t):
             _log(f"start target {t['name']}: password required, cancelled")
             return False, i18n.t("tgt_need_password", t["name"])
         _pw_cache[key] = pw
-    # 清理陈旧隧道必须排在"确定要启动"**之后**。放在前面时，用户在口令框上
-    # 按取消 → 我们一条隧道都没起，却已经把**用户正在用的那条**杀掉了 —— "我起不来
-    # 却先动手拆"。这一格今天不影响本机（密钥可用 ⇒ probe 为真 ⇒ 上面就早退了），
-    # 但口令型目标冷启动必然走到这里。
+    # 清理陈旧隧道排在凭据就绪之后，避免用户取消口令输入时误停既有隧道。
     kill_target_procs(t)
-    if tok is False or (pw and tok is not True):
+    used_password = tok is False or (pw and tok is not True)
+    if used_password:
         ensure_plink_hostkey(t, pw)
         cmd = plink_args(t, pw)
     else:
@@ -416,12 +453,16 @@ def start_target(t):
         proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                 creationflags=CREATE_NO_WINDOW, cwd=HOME_DIR)
     except Exception as e:
+        if used_password:
+            _pw_cache.pop(key, None)
         _state[key] = False
         _log(f"start target {t['name']} failed: {e}")
         return False, i18n.t("tgt_start_failed", t["name"], e)
     _tunnel_procs[key] = proc
     time.sleep(2.5)
     ok = probe_target(t)
+    if not ok and used_password:
+        _pw_cache.pop(key, None)
     _state[key] = ok
     _log(f"start target {t['name']}: ok={ok}")
     return ok, i18n.t("tgt_connected", t["name"]) if ok else i18n.t("tgt_not_ready", t["name"])
@@ -474,6 +515,13 @@ def ask_password(t):
         _log(f"ask_password failed: {e}")
         return None
 
+def _target_dialog_init(fields, target=None):
+    """构造目标编辑弹窗的初始字段值映射。"""
+    if target is None:
+        return {k: d for _, k, d in fields}
+    return {k: str(target.get(k, d)) for _, k, d in fields}
+
+
 def dialog_edit_target(t=None):
     """t=None 表示添加；返回 dict 或 None（取消）"""
     is_edit = t is not None
@@ -486,10 +534,7 @@ def dialog_edit_target(t=None):
         (i18n.t("field_ssh_port"), "port", "22"),
         (i18n.t("field_remote_port"), "remote_port", str(CFG.get("local_port", 10100))),
     ]
-    init = {k: str(t.get(k, d)) if k not in ("name", "user", "host") else str(t.get(k, d))
-            for k, d, _ in fields} if is_edit else {k: d for k, d, _ in fields}
-    init["port"] = str(t.get("port", 22)) if is_edit else "22"
-    init["remote_port"] = str(t.get("remote_port", CFG.get("local_port", 10100))) if is_edit else str(CFG.get("local_port", 10100))
+    init = _target_dialog_init(fields, t)
     vars_ = {}
     frm = ttk.Frame(root, padding=12)
     frm.pack(fill="both", expand=True)
@@ -609,6 +654,7 @@ def generate_token_for_target(t):
               "chmod 600 ~/.ssh/authorized_keys").format(q=shlex.quote(pub))
     rd = run_hidden(plink_args(t, pw, remote), capture_output=True, text=True, timeout=25)
     if rd.returncode != 0:
+        _pw_cache.pop(key, None)
         _log(f"deploy pubkey failed: {rd.stderr}")
         return False, i18n.t("token_deploy_failed", rd.stderr.strip()[:200])
     t["key"] = str(key_path)
@@ -652,6 +698,35 @@ def on_add_target(icon, item):
                 pass
     threading.Thread(target=_run, daemon=True).start()
 
+def _apply_target_edit(t, updated, icon=None):
+    """应用目标修改；连接参数变更或停用目标时停止旧隧道并同步清理状态。"""
+    old_snapshot = dict(t)
+    old_key = target_key(old_snapshot)
+    old_priv_key = old_snapshot.get("key", "")
+    t.update(updated)
+    new_key = target_key(t)
+    key_changed = new_key != old_key
+    remote_port_changed = t.get("remote_port") != old_snapshot.get("remote_port")
+    disabled_now = old_snapshot.get("enabled", True) and not t.get("enabled", True)
+    if key_changed or remote_port_changed or disabled_now:
+        kill_target_procs(old_snapshot)
+    if key_changed:
+        with _lock:
+            _state.pop(old_key, None)
+            _token_status.pop(old_key, None)
+            _pw_cache.pop(old_key, None)
+            _heal.pop(old_key, None)
+    elif remote_port_changed or disabled_now:
+        with _lock:
+            _state[new_key] = False
+    save_config()
+    _log(f"edit target: {t['name']} {t['host']}")
+    if icon is not None:
+        if key_changed or t.get("key", "") != old_priv_key:
+            threading.Thread(target=lambda: scan_and_refresh(icon, [t]), daemon=True).start()
+        refresh_icon(icon)
+
+
 def on_edit_target(icon, item):
     def _run():
         t = ui_post(lambda: pick_target(i18n.t("dlg_pick_edit")))
@@ -659,10 +734,7 @@ def on_edit_target(icon, item):
             return
         d = ui_post(lambda: dialog_edit_target(t))
         if d:
-            t.update(d)
-            save_config()
-            _log(f"edit target: {t['name']} {t['host']}")
-            refresh_icon(icon)
+            _apply_target_edit(t, d, icon=icon)
     threading.Thread(target=_run, daemon=True).start()
 
 def on_delete_target(icon, item):
@@ -752,7 +824,8 @@ def on_toggle_language(icon, item):
     """中英切换：改语言 → 持久化 → 显式重建菜单。"""
     new_lang = "en" if i18n.current_lang() == "zh" else "zh"
     i18n.init(new_lang)
-    i18n.save_language_to_config(CONFIG_PATH, new_lang)
+    CFG["language"] = new_lang
+    save_config()
     _log(f"language switched: {new_lang}")
     try:
         icon.notify(i18n.t("notify_lang_switched"), i18n.t("app_name"))
@@ -993,29 +1066,34 @@ def notify_status_change(icon, name, ok):
     except Exception:
         pass
 
+def _monitor_step(icon, first):
+    """执行一轮启用目标健康探测与自愈状态收敛。"""
+    for t in enabled_targets():
+        key = target_key(t)
+        with _lock:
+            prev = _state.get(key, False)
+        ok = probe_target(t)
+        h = _heal.get(key)
+        if ok:
+            if h:
+                h["streak"] = 0
+                h["backoff"] = tunnel_kit.DEFAULTS["backoff_start_s"]
+        else:
+            if ensure_target_healed(t):
+                ok = True
+        with _lock:
+            _state[key] = ok
+        if not first and ok != prev:
+            notify_status_change(icon, t["name"], ok)
+    refresh_icon(icon)
+
+
 def monitor_loop(icon):
     first = True
     while True:
         time.sleep(CFG.get("probe_interval_sec", 600))
-        for t in enabled_targets():
-            key = target_key(t)
-            ok = probe_target(t)
-            h = _heal.get(key)
-            if ok:
-                if h:
-                    h["streak"] = 0
-                    # ：探测恢复 = 链路健康，退避同步复位（成功复位语义）
-                    h["backoff"] = tunnel_kit.DEFAULTS["backoff_start_s"]
-            else:
-                # 自愈（F4 缺口补全）：连续失败确认后自动重连（密钥型 + 退避）
-                ensure_target_healed(t)
-            with _lock:
-                prev = _state.get(key, False)
-                _state[key] = ok
-            if not first and ok != prev:
-                notify_status_change(icon, t["name"], ok)
+        _monitor_step(icon, first)
         first = False
-        refresh_icon(icon)
 
 def save_config_set_probe(icon, item, seconds):
     CFG["probe_interval_sec"] = seconds

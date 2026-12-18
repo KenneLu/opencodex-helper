@@ -1,70 +1,72 @@
-# opencodex-helper (opencodex 助手) v1.2.11
+# opencodex-helper (opencodex 助手) v1.2.12
 
 **English** | [简体中文](README.zh-CN.md)
 
-Windows tray tool that forwards **port 10100 on multiple VMs** to **local opencodex (127.0.0.1:10100)**, so cc-switch inside any VM can use the opencodex on Windows without config changes. Supports multiple targets, key/password auth, token scanning, and one-click token generation.
+Windows tray tool that forwards **port 10100 on multiple SSH targets** to **local opencodex (`127.0.0.1:10100`)**, so clients inside remote hosts or VMs can access local opencodex without changing their endpoint config. Supports multi-target management, SSH key and password authentication, automatic token scanning, one-click key deployment, local opencodex service control, and in-place online updates.
 
-Unreleased (not yet versioned — dev work lands as local commits; the version changes only at release time):
+## Core capabilities
 
-- **Bilingual UI**: the tray menu, notifications, dialogs (add/edit/remove target, password prompt, token generation), status lines and service/error messages now go through the family `template/i18n` module, with `locales/zh.json` as the base table and `locales/en.json` falling back to Chinese for missing keys. A **"Language / 语言"** item in the preferences section toggles between the two; the choice is saved to `config.json` (`language`, default `auto` = follow the Windows UI language) and the menu is rebuilt immediately. Data such as target names/hosts, ports and the opencodex service name is intentionally not translated.
-- **Autostart (G4.1)**: the inline registry code was replaced by the family template module `template/autostart`. Packaged builds point the Run key at the stable install location (`%LOCALAPPDATA%\opencodex-helper\app\opencodex-helper.exe`) when it exists, and fall back to the current exe otherwise. On every start `migrate_autostart()` repairs a Run key whose exe has disappeared — verified live here: the key pointed at the deleted `out\...\opencodex-helper-pkg-20260822-164631246\opencodex-helper-1.0.exe`, and the first start of the fixed build rewrote it to the existing release path. When no Run value exists, the call is a strict no-op: the tool never creates an autostart entry by itself.
-- **Template modules via a git submodule borrow (no local copies)**: the `src/template/` copies are retired; the repo now carries a submodule borrow pinned to `diy-tool-kit`, so the family modules (`appconfig`, `autostart`, `i18n`, `icons`, `log_kit`, `paths`, `service_link`, `tray_icons`, `tray_kit`, `tunnel_kit`, `update_helper`) have exactly one source. Tool-difference parameters — including the two icon draw functions (`ICON_DRAW`, `ICON_STATE_ARTISTS`) — live 1:1 in the tool-owned card `src/app_params.py`, which `template.appconfig` imports at runtime; `VERSION` stays in `src/main.py` as the single source. `build.bat` drops the retired `conformance_check.py` temp-leak gate, keeps the `sync_check.py` borrow check, and both CI workflows check out with `submodules: recursive`.
-- **Chinese menu spacing + machine gate (1.2.6)**: two tray menu items were missing the half-width space between the Han word and the Latin word `ssh` (the "start all" and "stop all" tunnels entries). They now read `启动全部 ssh 隧道` / `停止全部 ssh 隧道` (the English table already read "Start all ssh tunnels" / "Stop all ssh tunnels" and was verified). A full audit of user-visible text (`src/main.py` string literals and every `locales/zh.json` value: menus, dialogs, balloons, notifications) found no other Han↔Latin adjacency — the only Chinese literal in `main.py` is `APP_NAME = "opencodex 助手"`, already spaced. `tests/test_i18n_keys.py` now carries a mechanical gate: scan every zh value for `Han` immediately adjacent to a Latin letter and fail on any hit. Format placeholders (`%s`), URLs, commands, code and paths keep their exact spelling (symbols are not Latin letters, so they are naturally unaffected); numeric+unit wording is not enforced. The gate ships with discriminant self-checks (non-empty scan surface, a known-bad value is caught, a known-good value is not) and also asserts that the English table is English except the intentional bilingual `menu_language` toggle. Run against the pre-fix table it flags exactly the two menu keys, so the gate is proven against the real regression. VERSION 1.2.5 -> 1.2.6.
-- **Restricted-environment hardening (1.2.5)**: three startup paths that used to surface as a raw PyInstaller traceback are now fail-open or readable. (a) **Logging is fail-open**: if the data area cannot be created or the log file cannot be opened (another instance holding it, read-only/沙箱 AppData), the module-level logger degrades to no-op closures, prints `log init failed: …` to stderr, and startup continues — the same fail-open principle is applied to the data-area seed step. (b) **A duplicate launch is silent**: instead of a modal message box, the second instance writes `show.request` into the user data folder (same request-file convention as the family `quit.request`) and exits 0; the resident instance consumes it and shows a tray balloon "already running". (c) **A tray-creation failure is readable**: if `TRAY_ICON.run()` raises (typical: a restricted terminal / sandbox / remote session where the tray window is refused), the tool writes a best-effort crash log, shows a `MessageBoxW` with actionable text (start it by double-clicking in File Explorer, restart Explorer/Windows) plus the traceback tail for the maintainer, and exits with code 2 — no raw traceback. Regressions: `tests/test_log_failopen.py`, `tests/test_duplicate_launch.py`, `tests/test_tray_failure.py`, all gated by `build.bat` and CI.
-
-Added in 1.1.0: **online updates** (menu "Check for updates / Download and update", auto-checked at startup, zip + sha256 verified, applied after tray quit); **user data area** moved to `%LOCALAPPDATA%\opencodex-helper\` (old exe-side config migrates automatically; logs rotate 1 MB × 3); **single-instance** guard (a second launch is handed over silently and the resident instance shows an "already running" tray balloon — a modal notice was the pre-1.2.5 behaviour).
+- **Multi-target reverse SSH tunnels**: manages multiple enabled targets with periodic probing, automatic reconnection with exponential backoff for key-authenticated targets, and bounded cleanup (only terminates tunnel processes owned by this helper, leaving externally started tunnels untouched).
+- **Local opencodex service control**: starts, stops, and restarts the local opencodex service via `ocx`, probes `/healthz` and `/api/startup-health`, and optionally launches enabled tunnels automatically once the local service becomes ready (`start_tunnels_with_service`).
+- **Bilingual tray UI**: all menu labels, dialogs, status lines, and notifications are localized (`locales/zh.json` and `locales/en.json`), with instant switching persisted in `config.json`.
+- **Resilient startup and single-instance handoff**: duplicate launches write `show.request` and exit quietly while the running instance raises a tray balloon; unwritable log directories degrade cleanly without crashing startup; tray creation failures in restricted sessions present a readable dialog and write per-incident crash logs under `%LOCALAPPDATA%\opencodex-helper\logs\crash\`.
+- **In-place online updates**: checks GitHub Releases, downloads `.zip` with mandatory SHA-256 verification, and replaces the current runtime directory after tray exit.
 
 ## Running
 
-Launch `release\opencodex-helper-<version>\opencodex-helper.exe`; a tray icon appears in the notification area.
+Launch `opencodex-helper.exe` from its unpacked directory; a tray icon appears in the Windows notification area.
 
 ### Menu
 
 | Menu item | Description |
 |---|---|
-| (info header) | Helper version · tunnel status `connected (n/m)` · opencodex service online/offline · restart safety — read-only lines, grouped at the top since 1.1.0 |
-| Check for updates | Queries GitHub Releases and notifies on the result |
-| Download and update | Downloads the new version (sha256 verified); applied after you quit the tray |
+| (info header) | Helper version, tunnel status `connected (n/m)`, opencodex service status, and restart safety |
+| Check for updates | Queries GitHub Releases and notifies the result |
+| Download and update | Downloads the new release (SHA-256 verified) with progress dialog; applies after tray exit |
 | Open opencodex panel | Opens the dashboard in a browser (also the double-click default action) |
-| Start all / Stop all tunnels | Batch operations |
-| Targets ▸ | One row per target: `☑/☐ name IP ●/○ 🔑/🚫/?`<br>☑=enabled, ●=connected, 🔑=has token, 🚫=no token, ?=unreachable/unknown<br>Click a row to toggle it (enabling starts the tunnel, disabling stops it) |
-| ＋ Add target… | Dialog for name / user / host / port / key path |
-| ✎ Edit target… | Pick a target, then edit |
-| － Remove target… | Pick a target, then confirm |
-| 🔑 Generate SSH token… | Pick target → confirm → generate an ed25519 key and deploy the public key to the target (needs the password once) |
-| ↻ Rescan tokens | Re-check each target for a usable key |
-| Start / Stop / Restart opencodex service | Calls `ocx start / stop / restart`; results shown as notifications |
-| Open opencodex folder | Opens the opencodex data directory (default ~/.opencodex) |
-| Open helper log folder | Opens this helper's own log directory |
-| Autostart | Registry `HKCU\...\Run\opencodex-helper` (per-user, no admin); checked = the key exists, and a key pointing at a deleted exe is repaired on the next start |
-| Status refresh interval | 20 s / 1 min / 5 min / 10 min / 30 min / 1 h, written back to config.json |
-| Language / 语言 | Switches the whole UI between Chinese and English; saved to `config.json` and applied immediately (menu rebuilt) |
-| Quit | Asks for confirmation; stopping the tunnels is a persisted checkbox (default off) |
+| Start / Stop / Restart opencodex service | Runs `ocx start / stop / restart` and reports the result |
+| ssh targets ▸ | Per-target row `☑/☐ name host ●/○ 🔑/🚫/?` (click to toggle), plus add/edit/remove target, generate SSH token, and rescan tokens |
+| Start all / Stop all ssh tunnels | Starts or stops all enabled tunnels |
+| Start tunnels when service is ready | Persisted toggle (`start_tunnels_with_service`, default on) controlling boot orchestration |
+| Open opencodex folder / Open helper log folder | Opens the local opencodex data directory or `%LOCALAPPDATA%\opencodex-helper\logs\` |
+| Autostart | Manages `HKCU\...\Run\opencodex-helper` (per-user) and repairs stale paths on startup |
+| Status refresh interval | 20 s / 1 min / 5 min / 10 min / 30 min / 1 h, persisted in `config.json` |
+| English / 中文 | Switches UI language and rebuilds the menu immediately |
+| Quit | Confirmation dialog with persisted checkbox for stopping owned tunnels on exit (default off) |
 
-Icon state: the tray icon combines **opencodex service health × any enabled tunnel connected** (four states). The yellow badge means "tunnel link is alive" and is independent of service health.
+### Tray icon states
+
+The tray icon combines **opencodex service health × any enabled tunnel connected**. The yellow corner badge indicates at least one active tunnel independently of local service health.
 
 | Icon | Service healthy | Tunnel connected | Meaning |
 |---|---|---|---|
-| Grey | no | no | Not connected: the helper is up, the service is not, and there is no tunnel |
-| Green | yes | no | The service is available (no tunnel yet) |
-| Green + yellow badge | yes | yes | The service is available and at least one tunnel is up |
-| Grey + yellow badge | no | yes | The tunnel is up but the local service is not — the badge still says "link alive" |
-
-Refreshed immediately after manual actions; passive state flips found by polling raise a Windows notification. The yellow badge can lag by up to one tunnel probe interval (600 s by default); service health is polled every 5 s.
+| Grey | no | no | Helper is up; service offline and no tunnel connected |
+| Green | yes | no | Local service online; no active tunnel |
+| Green + yellow badge | yes | yes | Local service online and at least one tunnel connected |
+| Grey + yellow badge | no | yes | Tunnel link is up while local service is offline |
 
 ## Authentication
 
-- **Key (recommended)**: uses the local `~/.ssh` default key or the `key` path configured per target. Token availability is scanned automatically at startup.
-- **Password (when no token)**: bundled plink (PuTTY 0.85) acts as the tunnel engine. When a password is needed it is asked in a dialog and **cached in memory only** — never written to disk.
-- **One-click token generation**: `ssh-keygen` creates an ed25519 key (no passphrase) and appends the public key to the target's `~/.ssh/authorized_keys` (needs the password once); passwordless afterwards.
+- **SSH key (recommended)**: uses the target's `key` path or default keys under `~/.ssh`. Availability is scanned automatically at startup.
+- **Password fallback**: uses bundled `plink.exe` (`bin/plink.exe`) invoked with direct argument lists (no shell interpolation). Passwords are kept in memory for the current session only, never written to disk, and cleared from cache on connection failure.
+- **One-click token generation**: runs `ssh-keygen` to generate an ed25519 key and appends the public key to the target's `~/.ssh/authorized_keys`.
 
-## Configuration (config.json)
+## Configuration (`config.json`)
+
+User data lives in `%LOCALAPPDATA%\opencodex-helper\` (`config.json`, `logs\`, `logs\crash\`). Setting `OPENCODEX_HELPER_DATA_DIR` redirects the entire data root; `OPENCODEX_HELPER_CONFIG` pins the config file path directly.
 
 ```json
 {
   "targets": [
-    { "name": "Ubuntu24.04", "user": "xzy_admin", "host": "192.168.190.128",
-      "port": 22, "key": "", "remote_port": 10100, "enabled": true }
+    {
+      "name": "Ubuntu24.04",
+      "user": "xzy_admin",
+      "host": "192.168.190.128",
+      "port": 22,
+      "key": "",
+      "remote_port": 10100,
+      "enabled": true
+    }
   ],
   "local_port": 10100,
   "probe_interval_sec": 600,
@@ -73,47 +75,28 @@ Refreshed immediately after manual actions; passive state flips found by polling
   "dashboard_url": "http://127.0.0.1:10100",
   "ocx_cmd": "",
   "opencodex_home": "",
+  "start_tunnels_with_service": true,
+  "quit_stop_tunnels": false,
   "language": "auto"
 }
 ```
 
-`language` is `auto` (follow the Windows UI language), `zh` or `en`; the "Language / 语言" menu item writes it.
+- Per target: `name` display label, `user` SSH username, `host` host/IP or SSH config alias, `port` SSH port, `key` private-key path (empty uses `~/.ssh`), `remote_port` forwarded port on the target, `enabled` toggle.
+- `ocx_cmd`: explicit path to `ocx.cmd` / `ocx`; leave empty to auto-detect from `NPM_CONFIG_PREFIX`, common npm prefixes, and `PATH`.
+- `opencodex_home`: opencodex data directory; leave empty to use `OPENCODEX_HOME` or `~/.opencodex`.
+- `language`: `auto` (follow Windows UI language), `zh`, or `en`.
 
-- Per target: `name` display name, `user` username, `host` host/IP (empty user uses host directly as the ssh destination, aliases welcome), `port` SSH port, `key` private-key path (empty = default ~/.ssh), `remote_port` the port listening on that VM (cc-switch points at it), `enabled` toggle.
-- `ocx_cmd`: opencodex CLI path; empty auto-probes (config override > current npm prefix > H:\Tools\npm > legacy %APPDATA%\npm > PATH).
-- `opencodex_home`: opencodex data directory; empty uses the `OPENCODEX_HOME` env var, then `~/.opencodex`.
-- Credentials never live in code or config; keys are stored as **path references** and passwords never touch disk.
+## Packaging and development
 
-## Packaging / Updates
-
-Source layout: `src/main.py`, `src/app_params.py` (tool parameter card), `src/template/` (git submodule borrow pinned to `diy-tool-kit`: appconfig, autostart, i18n, icons, log_kit, paths, service_link, tray_icons, tray_kit, tunnel_kit, update_helper), `build.bat`, `README.md` / `README.zh-CN.md`, `bin/plink.exe` (bundled password engine), `.github/workflows/` (CI, checks out with `submodules: recursive`).
-
-Releases are built by CI: push a `v<semver>` tag (e.g. `v1.2.1`) and the release workflow publishes a zip + sha256 on GitHub Releases — the same layout the in-app updater consumes. The version lives in one place (`VERSION` in main.py); the shipped exe is named `opencodex-helper.exe` without a version.
-
-Local build: `build.bat nopause` (compile gate → PyInstaller → frozen smoke), packages under `release\opencodex-helper-<version>\`. Logs: `%LOCALAPPDATA%\opencodex-helper\log\opencodex-helper.log` (rotating, 1 MB × 3) — menu actions, ocx commands, tunnel up/down, and state changes are all logged.
-
-## Not yet enabled / known gaps
-
-Documented per §落地·交付自查 (declare untriggered capabilities and their reasons):
-
-- **Stable install location (§稳定安装位自启-1) — not solved, only routed**: `paths.INSTALL_EXE` (`%LOCALAPPDATA%\opencodex-helper\app\`) is defined and autostart prefers it, but nothing installs a build there yet (the updater still replaces the package in place). On a machine without that folder — the normal case today — `get_autostart_cmd()` falls back to the **versioned** `release\opencodex-helper-<version>\` path (that is what the live Run key holds after the 1.2.2 self-heal), so renaming or deleting that folder strands the key again until the next start repairs it. Full §稳定安装位自启-1 (updater installs into the stable folder) remains open.
-- **Bounded cleanup (§服务唯一性-3) — known violation, not fixed this round**: `kill_target_procs()` (main.py ~238-256) still kills *every* ssh/plink process whose command line matches the target, and it is reached from `start_target` / `stop_target` / `on_delete_target` / `on_stop_all`. A tunnel the user started by hand for the same target can therefore be killed. Fixing it means restructuring tunnel ownership/lifecycle, which needs manual regression, so it is deliberately left for a separate change (see 复审记录.md finding #6).
-- **Tunnel adoption (§服务唯一性-2/4)**: there is no ADOPTED/OWNED ownership model; "running" is derived from a health probe each poll rather than from a registered handle.
-- **i18n coverage (§触发式能力·中英双语 i18n) — implemented, with a named residual**: the module is adopted and `--lang-audit` reports 0 Chinese literals outside the zh table in `src/main.py`, so every menu item, notification, dialog, status line and service/error message in this tool is translated. Residual: the audit only scans `src/main.py`; text produced by other files (e.g. `tray_kit`'s built-in dialog wording when no override is passed, Python/Tk exception strings) is not covered. Anything not routed through `i18n.t()` falls back to Chinese — tracked here rather than silently claimed as done.
-- **Settings window (§触发式能力·设置窗口)**: everything is edited through tray submenus and Tk dialogs (targets, keys, password prompt); there is no single settings window despite 9 config keys.
-- **`release.bat`**: does not exist. `tests/` does, as of 2026-09-19 - `tests/test_*.py` covers the single-instance guard, the real startup path, the i18n menu refresh, the update chain, UI marshalling and the quit fail-open path, and `build.bat` runs **every** one of them as a gate, so the frozen `--smoke` is no longer the only business check.
-- **`service_link` (§服务唯一性 reference state machine)**: the template ships `template/service_link`; this tool does not adopt it.
-- **Quit-path fail-open (§稳定安装位自启-4 / tray_kit) - interim local form, template absorption pending**: when the dialog chain is unavailable (`Tk()` raises `TclError`, e.g. a hollowed `_internal/`), `on_quit` logs one line and quits with `quit_stop_tunnels=False` instead of silently refusing to exit. It is deliberately a local three-way decision inside `on_quit`; the obligation is to call `tray_kit`'s unified form once it ships (see CHANGELOG `## Unreleased`).
+- Source layout: `src/main.py`, `src/app_params.py` (tool parameter card), `src/template/` (git submodule pointing to `my-diy-tool-template`), `locales/`, `bin/plink.exe`, `build.bat`, and `.github/workflows/`.
+- Local build: `build.bat nopause` runs compile checks, i18n checks, `--lang-audit`, unit tests (`tests/test_*.py`), local OTA verification, PyInstaller packaging, and frozen `--smoke` into `release\opencodex-helper-<version>\`.
+- Releases: pushing a `v<semver>` tag triggers `.github/workflows/release.yml` to build and publish the `.zip` and `.zip.sha256` assets on GitHub Releases.
+- Runtime logs: `%LOCALAPPDATA%\opencodex-helper\logs\opencodex-helper.log` (rotating, 1 MB × 3).
 
 ## FAQ
 
-- **Token shows 🚫**: no usable SSH key for that target (reachable but auth failed). Use "Generate SSH token…" or add your public key to the target's `~/.ssh/authorized_keys` manually.
-- **Token shows ?**: target unreachable (VM off / network down); token state unknown.
-- **🔑/🚫 render as boxes**: the Windows tray menu has limited emoji support — cosmetic only.
-- **Starting a tunnel asks for a password**: no token yet; the password dialog caches in memory for this session only.
-- **plink first connection**: the host key is accepted and cached in the registry automatically; it will not hang.
-- **opencodex service won't start**: check the tail of the error in the notification, open the opencodex folder for logs, or run `ocx doctor`.
-- **Where is the official tray**: this tool covers service start/stop/status and the data directory; for the official tray run `ocx tray start`.
-- **Double-clicking the exe a second time seems to do nothing**: that is intended — a resident instance already owns the tray. The second launch exits silently and the resident instance shows an "opencodex helper is already running" balloon.
-- **A dialog says the tray icon could not be created**: the program was started from a restricted environment (sandbox / remote session / restricted terminal) where Windows refuses to create the tray window. Start it by double-clicking the exe in File Explorer; if it still fails, restart Explorer or Windows. Details are appended to `%LOCALAPPDATA%\opencodex-helper\log\startup-error.log` (falling back to the program folder or `%TEMP%` if that folder is not writable).
-- **No log file is written**: the log path is not writable (another instance holding it or a restricted data area). The tool still runs; stderr carries `log init failed: …` when started from a console.
+- **Token shows 🚫**: target is reachable but public-key authentication failed. Use **Generate SSH token…** or add your public key to `~/.ssh/authorized_keys`.
+- **Token shows ?**: target is unreachable or offline; token state is unknown.
+- **Double-clicking the exe a second time does not open a second icon**: expected single-instance behavior; the running instance raises an "already running" tray balloon.
+- **Tray icon creation failed dialog**: usually caused by launching from a restricted terminal, sandbox, or remote session. Double-click the exe in File Explorer, or restart Explorer/Windows. Crash details are written to `%LOCALAPPDATA%\opencodex-helper\logs\crash\` (falling back to `%TEMP%\opencodex-helper\crash\` if unwritable).
+- **No log file written**: the log directory is not writable or locked; the helper continues running and reports `log init failed: …` on stderr when run from a console.

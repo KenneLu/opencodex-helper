@@ -3,6 +3,16 @@
 All notable changes to opencodex-helper are documented here.
 The tagging convention matches the versions in this file.
 
+## Unreleased
+- **密码主机密钥确认去 shell 注入与错密缓存清理**：`ensure_plink_hostkey` 改为参数列表直接调用 `plink.exe` 并通过 stdin 发送确认，消除 `cmd.exe` 特殊字符解析风险；连接或公钥部署失败时自动清除对应目标的内存密码缓存。
+- **配置持久化补全与原子写盘**：`save_config` 纳入 `start_tunnels_with_service`，保留 `language` 及已有未知键，改为带锁的同目录临时文件原子替换落盘。
+- **目标编辑回填与状态同步**：修复 `dialog_edit_target` 字段解包错位导致编辑弹窗名称/用户名/主机空白的问题；编辑目标改变连接标识后自动停止旧隧道并清理旧缓存状态。
+- **隧道自愈状态收敛**：`ensure_target_healed` 重连成功后复位连续失败计数并返回成功标志，`monitor_loop` 据此保留连通态，避免将已恢复隧道覆盖回断开并误发通知。
+- **构建脚本、文档与测试隔离清理**：移除 `.cache/` 遗留日志并在 `.gitignore` 忽略；`build.bat` 清理非 ASCII 注释、使用绝对路径调用 PowerShell 且改由 `PATH` / `PYTHON_EXE` 解析 Python；补齐 `tests/test_startup_path.py`、`tests/test_tunnel_heal.py` 与 CI `Import check` 的运行隔离并新增回归测试。
+
+## 1.2.12
+- **崩溃日志与临时目录治理升级**：模板借条更新至 `786273a`（`temp_kit 1.1.0`），启动失败日志落盘至 `logs/crash/` 并在首选目录不可写时兜底至 `%TEMP%\opencodex-helper\crash\`，补齐临时目录泄漏检查与自检脚本。VERSION 1.2.11 -> 1.2.12。
+
 ## 1.2.11
 - **模板引用更新到 diy-tool-kit 55f627e**（2026-11-05）：`src/template` 借条 `e779e30` -> `55f627e`，纳入 `update_ui` 模态下载对话框约定（调用方不得加固定业务超时）与 `ota_test` 断言加固。VERSION 1.2.10 -> 1.2.11。
 

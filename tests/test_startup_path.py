@@ -134,6 +134,23 @@ M.initial_probe_all = _started("probes")
 M.monitor_loop = _started("monitors")
 M.ocx_monitor_loop = _started("monitors")
 M.ocx_health = lambda: {"ok": False, "port": None, "safety": None}
+# 隔离外部服务与隧道：测试启动骨架绝不能在后台真正执行 ocx start 或起真实隧道
+M.run_ocx = lambda args, timeout=60: None
+M.start_target = lambda t: (False, "stub")
+
+
+class _StubServiceLink:
+    def __init__(self, **_kw):
+        self._cb = None
+
+    def on_ready(self, cb):
+        self._cb = cb
+
+    def ensure_running(self, timeout=60.0, abort_event=None, interval=0.5):
+        return False, "stubbed"
+
+
+M.service_link.ServiceLink = _StubServiceLink
 M.update_helper.check_update = lambda version, force=False: {"newer": False, "latest": "", "current": version}
 # update_helper 接线：清 TEMP 残包 + 取上次失败 marker。返回中文串（模板件），工具只用它的真值。
 # 替身签名**照抄生产实现**（J 坑：替身比生产宽容 = 制造假绿）。生产是

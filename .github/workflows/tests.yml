@@ -29,6 +29,8 @@ jobs:
         run: python -m py_compile src/main.py src/icons.py src/app_params.py src/template/appconfig/appconfig.py src/template/update_helper/update_helper.py src/template/paths/paths.py src/template/log_kit/log_kit.py src/template/tray_kit/tray_kit.py
 
       - name: Import check (module-level config seed must not blow up)
+        env:
+          OPENCODEX_HELPER_DATA_DIR: ${{ github.workspace }}\build\import-check-data
         run: python -c "import sys; sys.path.insert(0, 'src'); import main; print('import OK, VERSION =', main.VERSION)"
 
       # The whole tests/ suite was reachable ONLY from build.bat, i.e. only from the

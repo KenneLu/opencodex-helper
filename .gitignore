@@ -3,13 +3,14 @@ build/
 dist/
 out/
 release/
+.cache/
 __pycache__/
 *.pyc
 *.spec
 
-# 运行产物（数据区在 %LOCALAPPDATA%\opencodex-helper\，这些是历史遗留/本地调试）
+# 运行产物（数据区在 %LOCALAPPDATA%\opencodex-helper\，仓库内不保留本地调试日志）
 log/
-build_out.log
+*.log
 
-# 生成物：icons.py 构建期生成（G2/G5，仓库不进二进制图标资源）
+# 生成物：icons.py 构建期生成（仓库不进二进制图标资源）
 *.ico
