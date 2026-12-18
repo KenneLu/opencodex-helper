@@ -97,7 +97,7 @@
   "token_deploy_cancelled": "已取消部署（密钥已生成，可稍后手动部署）",
   "token_deploy_failed": "公钥部署失败: %s",
   "token_done": "令牌已生成并部署到 %s",
-  "quit_checkbox": "同时关闭当前隧道（含外部手动启动的）",
+  "quit_checkbox": "同时关闭由本助手启动的隧道",
   "quit_native_text": "确定退出 opencodex-helper？清理选项按配置（退出后可在配置中修改）。",
   "dup_hint": "请看任务栏右下角通知区域里的图标，本次启动已取消，不会多开一个托盘。",
   "quit_confirm_yes": "退出",

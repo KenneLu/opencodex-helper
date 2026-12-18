@@ -156,8 +156,11 @@ M.update_helper.check_update = lambda version, force=False: {"newer": False, "la
 # 替身签名**照抄生产实现**（J 坑：替身比生产宽容 = 制造假绿）。生产是
 # `sweep_stale_update_dirs(max_age=3600.0)` 与 `pop_failed_update_note(update_dir, log=...)`；
 # 写成 `lambda *a, **k` 会连"传错参数"一起收下，等于把契约错误盖住。宁严勿宽。
+SWEEP_EXTRA = []
 M.update_helper.sweep_stale_update_dirs = (
-    lambda max_age=3600.0: ORDER.append("sweep") or 3)
+    lambda max_age=3600.0, extra_dirs=None: (
+        SWEEP_EXTRA.append(extra_dirs), ORDER.append("sweep"), 3
+    )[2])
 _REAL_POP = M.update_helper.pop_failed_update_note     # 留给下面的真 marker 端到端用例
 M.update_helper.pop_failed_update_note = (
     lambda update_dir, log=lambda *a: None: ORDER.append("note") or "上次自动更新失败")
@@ -173,6 +176,8 @@ check("initial token scan and probe started",
       CALLS["scans"] == 1 and CALLS["probes"] == 1, repr(CALLS))
 check("startup wiring order: delete-guard, sweep, failed-note, then tray",
       ORDER == ["guard", "sweep", "note", "tray"], repr(ORDER))
+check("startup sweep passes UPDATE_DIR in extra_dirs",
+      bool(SWEEP_EXTRA) and M.UPDATE_DIR in (SWEEP_EXTRA[0] or []), repr(SWEEP_EXTRA))
 check("duplicate-launch watcher started (show.request consumer)",
       any(t.name == "ocx-show-watch" for t in threading.enumerate()),
       str([t.name for t in threading.enumerate()]))

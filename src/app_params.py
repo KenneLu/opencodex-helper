@@ -8,6 +8,7 @@ VERSION 不入卡：单一事实源在 src/main.py（build.bat / release.yml fin
 APP_ID = "opencodex-helper"
 APP_NAME = "opencodex-helper"
 AUTOSTART_KEY = APP_NAME
+AUTOSTART_TARGET = "runtime"
 REPO_OWNER = "KenneLu"
 REPO_NAME = "opencodex-helper"
 EXE_NAME = "opencodex-helper.exe"
@@ -43,7 +44,7 @@ def _state_icon(size, color, tunnel=False):
     d = ImageDraw.Draw(img)
     f = size / 64.0
     d.ellipse((4 * f, 4 * f, 60 * f, 60 * f), fill=color)
-    d.polygon([(32 * f, 12 * f), (48 * f, 30 * f), (39 * f, 39 * f),
+    d.polygon([(32 * f, 12 * f), (48 * f, 30 * f), (39 * f, 30 * f),
                (39 * f, 52 * f), (25 * f, 52 * f), (25 * f, 30 * f),
                (16 * f, 30 * f)], fill=(255, 255, 255, 255))
     if tunnel:

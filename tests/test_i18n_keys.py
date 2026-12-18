@@ -38,7 +38,8 @@ def literal_keys(root: Path):
     """扫 root 下所有 .py，返回 {键: 首个出现位置}。"""
     found = {}
     for py in sorted(root.rglob("*.py")):
-        if "__pycache__" in py.parts:
+        rel_parts = py.relative_to(root).parts
+        if "__pycache__" in rel_parts or "tests" in rel_parts:
             continue
         try:
             tree = ast.parse(py.read_text(encoding="utf-8"))

@@ -14,7 +14,6 @@
 """
 import shutil
 import sys
-import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -25,8 +24,7 @@ _LEAK_NAME = "selfcheck-leak-20261109-120000-deadbe"
 
 def main() -> int:
     kit = temp_gate.temp_kit
-    temp = Path(tempfile.gettempdir())
-    root = temp / kit.APP_ID
+    root = kit.temp_root()
     leak = root / _LEAK_NAME
     results = []
 

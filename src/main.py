@@ -32,7 +32,7 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 import pystray
 from PIL import Image, ImageDraw
 
-from template import autostart, i18n, log_kit, paths, temp_kit, tray_icons, tray_kit, update_helper, update_ui   # noqa: E402
+from template import autostart, config_kit, i18n, log_kit, paths, temp_kit, tray_icons, tray_kit, update_helper, update_ui   # noqa: E402
 from template.service_link import service_link   # noqa: E402  ：服务编排（boot ensure）
 from template.tunnel_kit import tunnel_kit   # noqa: E402  ：参数正本 + 自愈语义
 from template.appconfig import APP_ID   # noqa: E402
@@ -124,7 +124,9 @@ def load_config():
     cfg = {}
     if CONFIG_PATH.exists():
         try:
-            cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+            parsed = json.loads(CONFIG_PATH.read_text(encoding="utf-8-sig"))
+            if isinstance(parsed, dict):
+                cfg = parsed
         except Exception as e:
             _log(f"config load failed: {e}")
     merged = {**DEFAULT_CONFIG, **cfg}
@@ -136,11 +138,13 @@ def load_config():
             "port": 22, "key": "", "remote_port": rp, "enabled": True,
         }]
     merged.pop("remote_port", None)
-    if not merged.get("targets"):
+    if "targets" not in cfg and not merged.get("targets"):
         merged["targets"] = [{
             "name": "Ubuntu24.04", "user": "xzy_admin", "host": "192.168.190.128",
             "port": 22, "key": "", "remote_port": merged.get("local_port", 10100), "enabled": True,
         }]
+    elif not isinstance(merged.get("targets"), list):
+        merged["targets"] = []
     for t in merged["targets"]:
         t.setdefault("name", t.get("host", "?"))
         t.setdefault("user", "")
@@ -155,53 +159,27 @@ CFG = load_config()
 # 语言在配置读取之后、任何 t() 之前初始化（auto 跟随 Windows UI 语言）。
 i18n.init(i18n.load_language_from_config(CONFIG_PATH))
 
-_config_lock = threading.RLock()
-
 
 def save_config():
-    """带锁原子写配置：保留磁盘已有键（如 language 及未知键），经临时文件替换落盘。"""
-    with _config_lock:
-        tmp_name = None
-        try:
-            CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-            data = {}
-            if CONFIG_PATH.is_file():
-                try:
-                    existing = json.loads(CONFIG_PATH.read_text(encoding="utf-8-sig"))
-                    if isinstance(existing, dict):
-                        data.update(existing)
-                except Exception:
-                    pass
-            data.update({
-                "targets": CFG["targets"],
-                "local_port": CFG.get("local_port", 10100),
-                "probe_interval_sec": CFG.get("probe_interval_sec", 600),
-                "ssh_connect_timeout_sec": CFG.get("ssh_connect_timeout_sec", 6),
-                "probe_timeout_sec": CFG.get("probe_timeout_sec", 4),
-                "dashboard_url": CFG.get("dashboard_url", "http://127.0.0.1:10100"),
-                "ocx_cmd": CFG.get("ocx_cmd", ""),
-                "opencodex_home": CFG.get("opencodex_home", ""),
-                "start_tunnels_with_service": bool(CFG.get("start_tunnels_with_service", True)),
-                "quit_stop_tunnels": bool(CFG.get("quit_stop_tunnels", False)),
-            })
-            if "language" in CFG and CFG["language"]:
-                data["language"] = CFG["language"]
-            fd, tmp_name = tempfile.mkstemp(
-                prefix=CONFIG_PATH.name + ".", suffix=".tmp", dir=str(CONFIG_PATH.parent)
-            )
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False, indent=2)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp_name, str(CONFIG_PATH))
-            tmp_name = None
-        except Exception as e:
-            if tmp_name:
-                try:
-                    os.unlink(tmp_name)
-                except OSError:
-                    pass
-            _log(f"save config failed: {e}")
+    """经模板 config_kit 原子写配置，保留磁盘已有键（如 language 及未知键）。"""
+    try:
+        payload = {
+            "targets": CFG["targets"],
+            "local_port": CFG.get("local_port", 10100),
+            "probe_interval_sec": CFG.get("probe_interval_sec", 600),
+            "ssh_connect_timeout_sec": CFG.get("ssh_connect_timeout_sec", 6),
+            "probe_timeout_sec": CFG.get("probe_timeout_sec", 4),
+            "dashboard_url": CFG.get("dashboard_url", "http://127.0.0.1:10100"),
+            "ocx_cmd": CFG.get("ocx_cmd", ""),
+            "opencodex_home": CFG.get("opencodex_home", ""),
+            "start_tunnels_with_service": bool(CFG.get("start_tunnels_with_service", True)),
+            "quit_stop_tunnels": bool(CFG.get("quit_stop_tunnels", False)),
+        }
+        if "language" in CFG and CFG["language"]:
+            payload["language"] = CFG["language"]
+        config_kit.save_json_config(CONFIG_PATH, payload, merge_existing=True)
+    except Exception as e:
+        _log(f"save config failed: {e}")
 
 # ---------------- 工具 ----------------
 HOME_DIR = str(Path.home())
@@ -241,7 +219,7 @@ def _key_tunnel_cmd(t):
     target = {"host": conn_str(t), "port": t.get("port", 22),
               "remote_port": t.get("remote_port", 10100),
               "local_host": "127.0.0.1", "local_port": CFG["local_port"]}
-    return ["ssh"] + auth + tunnel_kit.build_reverse_args(target)
+    return ["ssh"] + auth + tunnel_kit.build_reverse_args(target, remote_bind="127.0.0.1")
 
 def plink_args(t, pw, remote_cmd=None):
     a = [str(PLINK_PATH), "-batch", "-pw", pw, "-P", str(t.get("port", 22))]
@@ -258,7 +236,20 @@ _tunnel_procs = {}   # target_key -> Popen
 _pw_cache = {}       # target_key -> 密码（仅内存）
 # 自愈：连续失败确认计数 + 退避门（下次允许重连的时刻）
 _heal = {}           # target_key -> {"streak": int, "next_retry": float}
-_lock = threading.Lock()
+_lock = threading.RLock()
+_target_locks = {}
+_target_locks_guard = threading.Lock()
+_token_scan_done = threading.Event()
+
+
+def _target_lock(key):
+    """按目标 key 返回串行化启停的独立可重入锁，避免并发启停留下孤儿隧道。"""
+    with _target_locks_guard:
+        lk = _target_locks.get(key)
+        if lk is None:
+            lk = threading.RLock()
+            _target_locks[key] = lk
+        return lk
 
 
 def _heal_key_only(t):
@@ -321,42 +312,62 @@ def enabled_count():
     return len(enabled_targets())
 
 # ---------------- 探测 / 令牌扫描 ----------------
+def _healthz_ok(stdout):
+    """解析远端 /healthz JSON 响应，确认服务标识为 opencodex。"""
+    if not stdout:
+        return False
+    try:
+        data = json.loads(stdout.strip())
+    except (ValueError, TypeError):
+        return False
+    return isinstance(data, dict) and data.get("service") == "opencodex"
+
+
 def probe_target(t):
-    """探测目标隧道是否健康。**失败方向 = 放行**。
+    """探测目标隧道是否健康。
 
-    返回值被用来决定 `kill_target_procs`（**杀用户正在用的那条隧道**），所以
-    "探测**自身**出错"（ssh 不存在、超时、属性缺失）**不得**与"确定不健康"折叠成同一个
-    `False` —— 那等于"我自己坏了就去拆用户的东西"，与本家族守卫类代码
-    （`acquire_single_instance` / `mutex_name_is_valid`，失败一律放行）相反。
-
-    **区分**（这是本函数唯一需要看懂的地方）：
-    * `run_hidden` **返回非零**（ssh 连上了但握手/命令失败）⇒ 探测**跑成了** ⇒ 正常判 `False`；
-    * `run_hidden` **抛异常**（超时 / 可执行文件缺失）⇒ 探测**没跑成** ⇒ `return True`（放行）
-      并记一行日志。调用方据此不会误杀；代价是"真的坏了但探测也坏了"时会以为已连接
-      —— 这正是 D3.2 选的失败侧（少一层判断 ≫ 拆用户的东西）。
+    区分故障类型：
+    - 远端命令正常返回：仅当退出码为 0 且 JSON 解析 `service == "opencodex"` 时为 True；
+    - 网络或主机超时（`TimeoutExpired`）：明确判为 False，确保触发状态通知与退避自愈；
+    - 本机可执行文件缺失（`FileNotFoundError`）或非超时本机异常：保留当前状态，避免误杀既有隧道。
     """
     key = target_key(t)
+    with _lock:
+        prev_ok = bool(_state.get(key, False))
     remote = f"curl -sf -m {CFG['probe_timeout_sec']} http://127.0.0.1:{t.get('remote_port',10100)}/healthz"
     tok = _token_status.get(key)
+    timeout = CFG["ssh_connect_timeout_sec"] + CFG["probe_timeout_sec"] + 8
     if tok is not False:
         try:
             r = run_hidden(ssh_args(t, [conn_str(t), remote]), capture_output=True, text=True,
-                           timeout=CFG["ssh_connect_timeout_sec"] + CFG["probe_timeout_sec"] + 8)
-            if r.returncode == 0 and '"service":"opencodex"' in r.stdout:
+                           timeout=timeout)
+            if r.returncode == 0 and _healthz_ok(r.stdout):
                 return True
+        except subprocess.TimeoutExpired as exc:
+            _log(f"probe {t['name']}: ssh probe timed out ({exc}) -> unhealthy")
+            return False
+        except FileNotFoundError as exc:
+            _log(f"probe {t['name']}: ssh binary missing ({exc}) -> keeping state={prev_ok}")
+            return prev_ok
         except Exception as exc:
-            _log(f"probe {t['name']}: ssh probe errored ({exc}) -> fail-open (not judged unhealthy)")
-            return True
+            _log(f"probe {t['name']}: ssh probe errored ({exc}) -> keeping state={prev_ok}")
+            return prev_ok
     pw = _pw_cache.get(key)
     if pw and PLINK_PATH.exists():
         try:
             r = run_hidden(plink_args(t, pw, remote), capture_output=True, text=True,
-                           timeout=CFG["ssh_connect_timeout_sec"] + CFG["probe_timeout_sec"] + 8)
-            if r.returncode == 0 and '"service":"opencodex"' in r.stdout:
+                           timeout=timeout)
+            if r.returncode == 0 and _healthz_ok(r.stdout):
                 return True
+        except subprocess.TimeoutExpired as exc:
+            _log(f"probe {t['name']}: plink probe timed out ({exc}) -> unhealthy")
+            return False
+        except FileNotFoundError as exc:
+            _log(f"probe {t['name']}: plink binary missing ({exc}) -> keeping state={prev_ok}")
+            return prev_ok
         except Exception as exc:
-            _log(f"probe {t['name']}: plink probe errored ({exc}) -> fail-open (not judged unhealthy)")
-            return True
+            _log(f"probe {t['name']}: plink probe errored ({exc}) -> keeping state={prev_ok}")
+            return prev_ok
     return False
 
 def scan_target_token(t):
@@ -375,14 +386,17 @@ def scan_target_token(t):
         return None
 
 def scan_all_tokens():
-    targets = CFG["targets"]
-    if not targets:
-        return
-    with ThreadPoolExecutor(max_workers=min(4, len(targets))) as ex:
-        futs = {ex.submit(scan_target_token, t): t for t in targets}
-        for fut, t in futs.items():
-            _token_status[target_key(t)] = fut.result()
-    _log("token scan: " + json.dumps({k: v for k, v in _token_status.items()}, ensure_ascii=False))
+    try:
+        targets = CFG["targets"]
+        if not targets:
+            return
+        with ThreadPoolExecutor(max_workers=min(4, len(targets))) as ex:
+            futs = {ex.submit(scan_target_token, t): t for t in targets}
+            for fut, t in futs.items():
+                _token_status[target_key(t)] = fut.result()
+        _log("token scan: " + json.dumps({k: v for k, v in _token_status.items()}, ensure_ascii=False))
+    finally:
+        _token_scan_done.set()
 
 def initial_probe_all():
     for t in enabled_targets():
@@ -390,27 +404,35 @@ def initial_probe_all():
 
 # ---------------- 隧道启停 ----------------
 def kill_target_procs(t):
-    """停止本 helper **自己启动**的该目标隧道（G4.2 条款 3：有界清理）。
+    """停止本助手自己启动的该目标隧道（有界清理：仅终止 OWNED 句柄）。
 
-    **只认 OWNED 句柄**（`_tunnel_procs`）——**不做命令行签名扫场**。
-    G4.2 条款 3 明令「禁止全量签名击杀」：按 `cmdline` 特征（目标端口对 + conn_str）
-    扫全场，会把**用户手动另起的同形隧道**一起杀掉，而那是条款 1 明文保护的业务自由
-    （"helper 不阻止、不清理、不告警刷屏"）。**签名匹配无法区分"我们起的"与"别人起的"**
-    —— 两者 cmdline 完全同形，没有可靠的自有判据：本进程只持有自己 Popen 的句柄；
-    上一会话遗留的、用户手起的都只能算 ADOPTED（条款 4：放行是合法状态）。
-    ⇒ 不为无法证明的所有权去拆用户的东西。
-
-    ADOPTED 实例的显式停止属 service_link（B6）的优雅 API 路径；未接入前，"停止菜单"
-    对外部实例**如实报停不下来**（probe 仍为真 ⇒ `stop_target` 返回失败），不假装成功。
+    先 `terminate()` 并等待 3 秒，超时后 `kill()` 强杀并等待收尾；不扫描系统进程表，
+    不触碰用户手动启动或外部接管的隧道进程。
     """
     key = target_key(t)
-    proc = _tunnel_procs.pop(key, None)
-    if proc:
-        try:
-            proc.terminate()
-            _log(f"stop target {t['name']}: terminated owned tunnel (pid={proc.pid})")
-        except Exception as exc:
-            _log(f"stop target {t['name']}: owned tunnel terminate failed ({exc})")
+    with _target_lock(key):
+        proc = _tunnel_procs.pop(key, None)
+        if proc:
+            pid = getattr(proc, "pid", "?")
+            try:
+                proc.terminate()
+                wait_fn = getattr(proc, "wait", None)
+                if callable(wait_fn):
+                    try:
+                        wait_fn(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        kill_fn = getattr(proc, "kill", None)
+                        if callable(kill_fn):
+                            kill_fn()
+                            try:
+                                wait_fn(timeout=3)
+                            except Exception:
+                                pass
+                        _log(f"stop target {t['name']}: owned tunnel did not exit after terminate; killed (pid={pid})")
+                        return
+                _log(f"stop target {t['name']}: terminated owned tunnel (pid={pid})")
+            except Exception as exc:
+                _log(f"stop target {t['name']}: owned tunnel terminate failed ({exc})")
 
 def ensure_plink_hostkey(t, pw):
     """首次使用 plink 连接目标时自动确认主机密钥，以参数列表传参避免 shell 解释。"""
@@ -428,58 +450,66 @@ def ensure_plink_hostkey(t, pw):
 
 def start_target(t):
     key = target_key(t)
-    if probe_target(t):
-        _state[key] = True
-        _log(f"start target {t['name']}: already connected")
-        return False, i18n.t("tgt_connected_skip", t["name"])
-    tok = _token_status.get(key)
-    pw = _pw_cache.get(key)
-    if tok is False and not pw:
-        pw = ask_password(t)
-        if not pw:
-            _state[key] = False
-            _log(f"start target {t['name']}: password required, cancelled")
-            return False, i18n.t("tgt_need_password", t["name"])
-        _pw_cache[key] = pw
-    # 清理陈旧隧道排在凭据就绪之后，避免用户取消口令输入时误停既有隧道。
-    kill_target_procs(t)
-    used_password = tok is False or (pw and tok is not True)
-    if used_password:
-        ensure_plink_hostkey(t, pw)
-        cmd = plink_args(t, pw)
-    else:
-        cmd = _key_tunnel_cmd(t)
-    try:
-        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                creationflags=CREATE_NO_WINDOW, cwd=HOME_DIR)
-    except Exception as e:
+    with _target_lock(key):
+        if probe_target(t):
+            with _lock:
+                _state[key] = True
+            _log(f"start target {t['name']}: already connected")
+            return False, i18n.t("tgt_connected_skip", t["name"])
+        tok = _token_status.get(key)
+        pw = _pw_cache.get(key)
+        if tok is False and not pw:
+            pw = ask_password(t)
+            if not pw:
+                with _lock:
+                    _state[key] = False
+                _log(f"start target {t['name']}: password required, cancelled")
+                return False, i18n.t("tgt_need_password", t["name"])
+            _pw_cache[key] = pw
+        # 清理陈旧隧道排在凭据就绪之后，避免用户取消口令输入时误停既有隧道。
+        kill_target_procs(t)
+        used_password = tok is False or (pw and tok is not True)
         if used_password:
+            ensure_plink_hostkey(t, pw)
+            cmd = plink_args(t, pw)
+        else:
+            cmd = _key_tunnel_cmd(t)
+        try:
+            proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                    creationflags=CREATE_NO_WINDOW, cwd=HOME_DIR)
+        except Exception as e:
+            if used_password:
+                _pw_cache.pop(key, None)
+            with _lock:
+                _state[key] = False
+            _log(f"start target {t['name']} failed: {e}")
+            return False, i18n.t("tgt_start_failed", t["name"], e)
+        _tunnel_procs[key] = proc
+        time.sleep(2.5)
+        ok = probe_target(t)
+        if not ok and used_password:
             _pw_cache.pop(key, None)
-        _state[key] = False
-        _log(f"start target {t['name']} failed: {e}")
-        return False, i18n.t("tgt_start_failed", t["name"], e)
-    _tunnel_procs[key] = proc
-    time.sleep(2.5)
-    ok = probe_target(t)
-    if not ok and used_password:
-        _pw_cache.pop(key, None)
-    _state[key] = ok
-    _log(f"start target {t['name']}: ok={ok}")
-    return ok, i18n.t("tgt_connected", t["name"]) if ok else i18n.t("tgt_not_ready", t["name"])
+        with _lock:
+            _state[key] = ok
+        _log(f"start target {t['name']}: ok={ok}")
+        return ok, i18n.t("tgt_connected", t["name"]) if ok else i18n.t("tgt_not_ready", t["name"])
 
 def stop_target(t):
     key = target_key(t)
-    if not probe_target(t):
+    with _target_lock(key):
+        if not probe_target(t):
+            kill_target_procs(t)
+            with _lock:
+                _state[key] = False
+            _log(f"stop target {t['name']}: not running")
+            return False, i18n.t("tgt_not_running_skip", t["name"])
         kill_target_procs(t)
-        _state[key] = False
-        _log(f"stop target {t['name']}: not running")
-        return False, i18n.t("tgt_not_running_skip", t["name"])
-    kill_target_procs(t)
-    time.sleep(1)
-    ok = probe_target(t)
-    _state[key] = ok
-    _log(f"stop target {t['name']}: stopped={not ok}")
-    return not ok, i18n.t("tgt_stopped", t["name"]) if not ok else i18n.t("tgt_stop_failed", t["name"])
+        time.sleep(1)
+        ok = probe_target(t)
+        with _lock:
+            _state[key] = ok
+        _log(f"stop target {t['name']}: stopped={not ok}")
+        return not ok, i18n.t("tgt_stopped", t["name"]) if not ok else i18n.t("tgt_stop_failed", t["name"])
 
 # ---------------- Tk 对话框 ----------------
 def _tk_root(title):
@@ -488,29 +518,34 @@ def _tk_root(title):
     root.attributes("-topmost", True)
     return root
 
+def _ask_password_dialog(t):
+    root = _tk_root(i18n.t("dlg_password_title"))
+    root.geometry("360x140")
+    ttk.Label(root, text=i18n.t("dlg_password_target", t["name"], conn_str(t))).pack(padx=12, pady=(14, 4), anchor="w")
+    ttk.Label(root, text=i18n.t("dlg_password_prompt")).pack(padx=12, pady=4, anchor="w")
+    var = tk.StringVar()
+    e = ttk.Entry(root, textvariable=var, show="*", width=40)
+    e.pack(padx=12, pady=4)
+    result = {}
+    def on_ok():
+        result["pw"] = var.get()
+        root.destroy()
+    def on_cancel():
+        root.destroy()
+    frm = ttk.Frame(root)
+    frm.pack(pady=10)
+    ttk.Button(frm, text=i18n.t("dlg_ok"), command=on_ok).pack(side="left", padx=8)
+    ttk.Button(frm, text=i18n.t("dlg_cancel"), command=on_cancel).pack(side="left", padx=8)
+    root.bind("<Return>", lambda _e: on_ok())
+    e.focus_set()
+    root.mainloop()
+    return result.get("pw")
+
+
 def ask_password(t):
+    """经 ui_post 封送到唯一 Tk 线程运行密码输入框（已在 Tk 线程时直跑）。"""
     try:
-        root = _tk_root(i18n.t("dlg_password_title"))
-        root.geometry("360x140")
-        ttk.Label(root, text=i18n.t("dlg_password_target", t["name"], conn_str(t))).pack(padx=12, pady=(14, 4), anchor="w")
-        ttk.Label(root, text=i18n.t("dlg_password_prompt")).pack(padx=12, pady=4, anchor="w")
-        var = tk.StringVar()
-        e = ttk.Entry(root, textvariable=var, show="*", width=40)
-        e.pack(padx=12, pady=4)
-        result = {}
-        def on_ok():
-            result["pw"] = var.get()
-            root.destroy()
-        def on_cancel():
-            root.destroy()
-        frm = ttk.Frame(root)
-        frm.pack(pady=10)
-        ttk.Button(frm, text=i18n.t("dlg_ok"), command=on_ok).pack(side="left", padx=8)
-        ttk.Button(frm, text=i18n.t("dlg_cancel"), command=on_cancel).pack(side="left", padx=8)
-        root.bind("<Return>", lambda _e: on_ok())
-        e.focus_set()
-        root.mainloop()
-        return result.get("pw")
+        return ui_post(lambda: _ask_password_dialog(t))
     except Exception as e:
         _log(f"ask_password failed: {e}")
         return None
@@ -623,27 +658,70 @@ def scan_local_keys():
     return keys
 
 # ---------------- 生成 / 部署令牌 ----------------
-def generate_token_for_target(t):
-    key = target_key(t)
+def _confirm_generate_token(t):
     root = _tk_root(i18n.t("dlg_token_title"))
-    ok = messagebox.askyesno(
-        i18n.t("dlg_token_title"),
-        i18n.t("dlg_token_confirm", t["name"], conn_str(t)),
-        parent=root,
-    )
-    root.destroy()
+    try:
+        return bool(messagebox.askyesno(
+            i18n.t("dlg_token_title"),
+            i18n.t("dlg_token_confirm", t["name"], conn_str(t)),
+            parent=root,
+        ))
+    finally:
+        root.destroy()
+
+
+def generate_token_for_target(t):
+    """在工作线程生成/复用 ed25519 密钥并部署公钥，仅把弹窗交互封送到 Tk 线程。"""
+    key = target_key(t)
+    try:
+        ok = ui_post(lambda: _confirm_generate_token(t))
+    except Exception as exc:
+        _log(f"token confirm dialog failed: {exc}")
+        return False, i18n.t("token_cancelled")
     if not ok:
         return False, i18n.t("token_cancelled")
-    key_path = Path.home() / ".ssh" / "id_ed25519"
-    if key_path.exists():
-        key_path = Path.home() / ".ssh" / "id_ed25519_opencodex_helper"
-    key_path.parent.mkdir(parents=True, exist_ok=True)
-    r = run_hidden([SSH_KEYGEN, "-t", "ed25519", "-f", str(key_path), "-N", "",
-                    "-C", "opencodex-helper"],
-                   capture_output=True, text=True, timeout=30)
-    if r.returncode != 0:
-        return False, i18n.t("token_keygen_failed", r.stderr.strip()[:200])
-    pub = key_path.with_suffix(".pub").read_text(encoding="utf-8").strip()
+
+    ssh_dir = Path.home() / ".ssh"
+    default_key = ssh_dir / "id_ed25519"
+    helper_key = ssh_dir / "id_ed25519_opencodex_helper"
+    helper_pub = helper_key.with_suffix(".pub")
+
+    if helper_key.exists() and helper_pub.exists():
+        key_path = helper_key
+        need_keygen = False
+        _log(f"reusing existing helper key: {key_path}")
+    elif default_key.exists():
+        key_path = helper_key
+        need_keygen = True
+    else:
+        key_path = default_key
+        need_keygen = True
+
+    try:
+        key_path.parent.mkdir(parents=True, exist_ok=True)
+        if need_keygen:
+            if key_path.exists():
+                r_pub = run_hidden(
+                    [SSH_KEYGEN, "-y", "-f", str(key_path)],
+                    capture_output=True, text=True, timeout=15,
+                )
+                if r_pub.returncode != 0 or not r_pub.stdout.strip():
+                    detail = (r_pub.stderr or r_pub.stdout or "").strip()[:200]
+                    return False, i18n.t("token_keygen_failed", detail or i18n.t("err_unknown"))
+                key_path.with_suffix(".pub").write_text(r_pub.stdout.strip() + "\n", encoding="utf-8")
+            else:
+                r = run_hidden(
+                    [SSH_KEYGEN, "-t", "ed25519", "-f", str(key_path), "-N", "",
+                     "-C", "opencodex-helper"],
+                    input="n\n", capture_output=True, text=True, timeout=30,
+                )
+                if r.returncode != 0:
+                    return False, i18n.t("token_keygen_failed", (r.stderr or r.stdout or "").strip()[:200])
+        pub = key_path.with_suffix(".pub").read_text(encoding="utf-8").strip()
+    except Exception as exc:
+        _log(f"token keygen error: {exc}")
+        return False, i18n.t("token_keygen_failed", str(exc)[:200])
+
     pw = ask_password(t)
     if not pw:
         return False, i18n.t("token_deploy_cancelled")
@@ -652,7 +730,12 @@ def generate_token_for_target(t):
     remote = ("mkdir -p ~/.ssh && chmod 700 ~/.ssh && touch ~/.ssh/authorized_keys && "
               "grep -qF -- {q} ~/.ssh/authorized_keys || echo {q} >> ~/.ssh/authorized_keys && "
               "chmod 600 ~/.ssh/authorized_keys").format(q=shlex.quote(pub))
-    rd = run_hidden(plink_args(t, pw, remote), capture_output=True, text=True, timeout=25)
+    try:
+        rd = run_hidden(plink_args(t, pw, remote), capture_output=True, text=True, timeout=25)
+    except Exception as exc:
+        _pw_cache.pop(key, None)
+        _log(f"deploy pubkey error: {exc}")
+        return False, i18n.t("token_deploy_failed", str(exc)[:200])
     if rd.returncode != 0:
         _pw_cache.pop(key, None)
         _log(f"deploy pubkey failed: {rd.stderr}")
@@ -767,7 +850,7 @@ def on_generate_token(icon, item):
                        else pick_target(i18n.t("dlg_pick_token")))
         if not pick:
             return
-        ok, msg = ui_post(lambda: generate_token_for_target(pick))
+        ok, msg = generate_token_for_target(pick)
         _log(f"generate token {pick['name']}: ok={ok} msg={msg}")
         try:
             icon.notify(msg, i18n.t("app_name"))
@@ -821,7 +904,7 @@ def on_toggle_tunnels_on_start(icon, item):
     refresh_icon(icon)
 
 def on_toggle_language(icon, item):
-    """中英切换：改语言 → 持久化 → 显式重建菜单。"""
+    """中英切换：改语言 → 持久化 → 走统一签名重画。"""
     new_lang = "en" if i18n.current_lang() == "zh" else "zh"
     i18n.init(new_lang)
     CFG["language"] = new_lang
@@ -831,11 +914,7 @@ def on_toggle_language(icon, item):
         icon.notify(i18n.t("notify_lang_switched"), i18n.t("app_name"))
     except Exception:
         pass
-    try:
-        icon.menu = build_menu()
-        icon.update_menu()
-    except Exception as exc:
-        _log(f"menu rebuild after language switch failed: {exc}")
+    refresh_icon(icon)
 
 def on_open_dashboard(icon, item):
     _log(f"open dashboard: {CFG['dashboard_url']}")
@@ -849,90 +928,102 @@ def on_open_log(icon, item):
     except Exception as exc:
         _log(f"open log dir failed: {exc}")
 
-def on_quit(icon, item):
-    # G4.1 条款 4：退出必须过确认框；取消/关窗不退出。
-    # 降级链：富对话框 → 原生 askyesno → 链路不可用时放行退出（服务不动）。
-    def _decide_quit():
-        """退出确认裁决 → (proceed, stop_service)。**三态必须分开**。
+_quit_lock = threading.Lock()
+_quit_in_progress = False
 
-        缺陷形态：链路不可用（None）与用户明确取消（{"go": False}）共用一个
-        `return`，于是弹窗一坏用户就被锁死在工具里——ocx 1.2.2 实证：_internal 目录
-        被掏空、Tk 读不到 init.tcl，点「退出」静默无反应，只能用任务管理器。
-        「不可用 ⇒ 放行」不等于「默认 True」：确认框本身没被拆掉，问到就一定听用户的。
-        """
-        try:
-            def _persist_quit_stop(value: bool) -> None:
-                # G4.2 条款 5：勾选一变即持久化，不等「退出」点击
-                CFG["quit_stop_tunnels"] = bool(value)
-                save_config()
 
-            # 确认框要建 Tk 根 → 封送到唯一的 Tk 线程（落地·入口骨架）。
-            # 降级链两级都在里面跑：富对话框失败就走原生 askyesno（同样在那一个线程上）。
-            def _confirm():
-                try:
-                    return tray_kit.confirm_quit_dialog(
-                        i18n.t("app_name"), i18n.t("quit_checkbox"),
-                        bool(CFG.get("quit_stop_tunnels", False)),
-                        on_change=_persist_quit_stop,
-                        body_text=i18n.t("quit_native_text"),
-                        confirm_text=i18n.t("quit_confirm_yes"),
-                        cancel_text=i18n.t("quit_confirm_no"))
-                except Exception as exc:
-                    _log(f"quit dialog failed ({type(exc).__name__}: {exc}); "
-                         f"falling back to native confirm")
-                try:
-                    import tkinter as _tk
-                    from tkinter import messagebox as _mb
-                    _root = _tk.Tk()
-                    _root.withdraw()
-                    _go = bool(_mb.askyesno(i18n.t("app_name"), i18n.t("quit_native_text")))
-                    _root.destroy()
-                    return {"go": _go, "stop_service": bool(CFG.get("quit_stop_tunnels", False))}
-                except Exception as exc2:
-                    # Tk 运行时缺失 / 会话不可交互：这**不是**用户作答，交给调用方放行。
-                    _log(f"native confirm failed ({type(exc2).__name__}: {exc2})")
-                    return None
+def _decide_quit():
+    """退出确认裁决，返回 `(proceed, stop_tunnels)`。
 
-            choice = ui_post(_confirm)
-        except Exception as exc:
-            _log(f"quit confirm could not be marshalled ({type(exc).__name__}: {exc})")
-            return True, False         # 链路不可用 ⇒ 放行退出，服务不动
-        if choice is None:
-            _log("quit confirm unavailable; quitting without stopping the service")
-            return True, False         # 同上：弹窗链路整个不可用
-        if not choice.get("go"):
-            _log("quit cancelled by user")
-            return False, False        # 用户明确取消 ⇒ 不退出（确认框照旧有效）
-        return True, bool(choice.get("stop_service"))
+    三态严格区分：弹窗链路不可用时放行退出且不清理隧道；用户明确取消时不退出；
+    用户确认后按勾选值决定是否终止本助手启动的自有隧道。
+    """
+    try:
+        def _persist_quit_stop(value: bool) -> None:
+            CFG["quit_stop_tunnels"] = bool(value)
+            save_config()
 
-    _proceed, stop_tunnels = _decide_quit()   # 持久化已随勾选动作完成
-    if not _proceed:
-        return
+        def _confirm():
+            try:
+                return tray_kit.confirm_quit_dialog(
+                    i18n.t("app_name"), i18n.t("quit_checkbox"),
+                    bool(CFG.get("quit_stop_tunnels", False)),
+                    on_change=_persist_quit_stop,
+                    body_text=i18n.t("quit_native_text"),
+                    confirm_text=i18n.t("quit_confirm_yes"),
+                    cancel_text=i18n.t("quit_confirm_no"))
+            except Exception as exc:
+                _log(f"quit dialog failed ({type(exc).__name__}: {exc}); "
+                     f"falling back to native confirm")
+            try:
+                import tkinter as _tk
+                from tkinter import messagebox as _mb
+                _root = _tk.Tk()
+                _root.withdraw()
+                _go = bool(_mb.askyesno(i18n.t("app_name"), i18n.t("quit_native_text")))
+                _root.destroy()
+                return {"go": _go, "stop_service": bool(CFG.get("quit_stop_tunnels", False))}
+            except Exception as exc2:
+                _log(f"native confirm failed ({type(exc2).__name__}: {exc2})")
+                return None
+
+        choice = ui_post(_confirm)
+    except Exception as exc:
+        _log(f"quit confirm could not be marshalled ({type(exc).__name__}: {exc})")
+        return True, False
+    if choice is None:
+        _log("quit confirm unavailable; quitting without stopping the service")
+        return True, False
+    if not choice.get("go"):
+        _log("quit cancelled by user")
+        return False, False
+    return True, bool(choice.get("stop_service"))
+
+
+def _perform_quit(icon, stop_tunnels):
+    """执行退出收尾：按需停止自有隧道句柄、停监控循环与托盘、拉起待执行更新脚本。"""
+    _show_stop.set()
+    _monitor_stop.set()
+    _monitor_wake.set()
     if stop_tunnels:
-        # 用户勾选「顺便关闭隧道」⇒ 对各目标走有界清理。**作用域 = 接入实例（G4.2 条款 5）**：
-        # `kill_target_procs` 只终止 OWNED 句柄，**不再做命令行签名扫场**（条款 3 禁全量击杀）
-        # ⇒ 用户手动另起的同形隧道**不被碰**（条款 1 业务自由）。
         for t in CFG["targets"]:
             kill_target_procs(t)
     else:
-        # G4.2 **条款 5**：不勾选 = 服务与隧道**越过托盘生命周期继续运行**（明文）。
-        # ⚠ 旧实现（至 1.2.1）在这里 terminate 了**所有 OWNED 句柄** ⇒ 用户报告：
-        #   "没选关闭隧道，结果也关了"。
-        # 根因是**把条款 3 的"作用域规则"当成了"触发条件"**：
-        #   · 条款 5 管「**要不要**清理」——由本勾选框决定（默认不勾 ⇒ 不清）；
-        #   · 条款 3 管「**清理谁**」——作用域 = 接入实例、禁全量签名击杀（不勾时根本用不上）。
-        # 两者分工，不可互推。OWNED 隧道同样是"服务越过托盘继续运行"的一种（条款 4：
-        # 放行是合法状态，不是泄漏），下次启动由探测自动重新接入。
         _log("quit: tunnels keep running (checkbox not ticked); "
              "owned handles released with this process")
-    icon.stop()
+    if icon is not None:
+        try:
+            icon.stop()
+        except Exception as exc:
+            _log(f"quit: icon.stop failed: {exc}")
     if PENDING_UPDATE_CMD:
-        # 本进程退出后由脚本接管：等待 → robocopy 铺新版 → 重启新 exe → 自删。
-        # 走 update_helper 的收尾件，不用 os.system('start …')：后者经 cmd 新建控制台，
-        # 本进程是没有控制台的 GUI，退出时桌面会闪一下黑框；它还是 shell 字符串插值。
-        # 该件用 CREATE_NO_WINDOW|DETACHED_PROCESS 让脚本脱离父进程继续跑完替换。
         if not update_helper.launch_pending_cmd(PENDING_UPDATE_CMD, log=_log):
             _log("quit: pending update script was NOT launched")
+
+
+def _run_quit_flow(icon):
+    global _quit_in_progress
+    try:
+        proceed, stop_tunnels = _decide_quit()
+        if not proceed:
+            return
+        _perform_quit(icon, stop_tunnels)
+    finally:
+        with _quit_lock:
+            _quit_in_progress = False
+
+
+def on_quit(icon, item):
+    """异步运行退出确认并防重入，避免阻塞 pystray 托盘回调线程。"""
+    global _quit_in_progress
+    with _quit_lock:
+        if _quit_in_progress:
+            _log("quit confirmation already in progress; ignoring re-entry")
+            return None
+        _quit_in_progress = True
+    worker = threading.Thread(target=_run_quit_flow, args=(icon,), name="ocx-quit", daemon=True)
+    worker.start()
+    return worker
 
 # ---------------- 托盘 / 菜单 ----------------
 #签名重画 + 菜单占用探测。旧形态每处状态变更都无条件 icon.update_menu()，
@@ -962,10 +1053,11 @@ def _menu_signature():
              bool(_state.get(target_key(t))), _token_status.get(target_key(t)))
             for t in CFG["targets"]
         )
+        ocx_items = tuple(sorted(_ocx_state.items()))
     return (
         i18n.current_lang(),
         tunnels,
-        tuple(sorted(_ocx_state.items())),
+        ocx_items,
         LATEST_VERSION is not None,
         autostart.is_autostart_enabled(),
         bool(CFG.get("start_tunnels_with_service", True)),
@@ -980,9 +1072,10 @@ def rebuild_menu():
         return
     with _lock:
         tunnels = global_connected_count() > 0
+        ocx_ok = bool(_ocx_state.get("ok"))
     # 唯一写入点：服务健康 × 隧道连通 → 四态贴图。_menu_signature 已含 _ocx_state，
     # 服务健康变化本来就会触发本函数重跑——图标与菜单两行文案同源同拍。
-    tray_icons.tray_icons.set_state(_tray_state_key(bool(_ocx_state.get("ok")), tunnels))
+    tray_icons.tray_icons.set_state(_tray_state_key(ocx_ok, tunnels))
     icon.menu = build_menu()
     icon.update_menu()
 
@@ -991,10 +1084,10 @@ MENU_SIG = tray_kit.MenuSignature(rebuild_menu, menu_is_open=tray_kit.menu_is_op
 
 
 def refresh_icon(icon):
-    """状态变了就重画；菜单开着时自动推迟（由 menu_refresh_loop 的补画拍补上）。
-
-    调用点遍布状态变更处，保持原签名不变——只是从「每次都重建」变成「签名变了才重建」。
-    """
+    """状态变了就重画；菜单开着时自动推迟（由 menu_refresh_loop 的补画拍补上）。"""
+    global _TRAY_ICON
+    if icon is not None:
+        _TRAY_ICON = icon
     MENU_SIG.update(_menu_signature())
 
 
@@ -1088,18 +1181,29 @@ def _monitor_step(icon, first):
     refresh_icon(icon)
 
 
+_monitor_wake = threading.Event()
+_monitor_stop = threading.Event()
+
+
 def monitor_loop(icon):
+    """可唤醒监控循环：修改刷新间隔后经 _monitor_wake 立即生效，无需等待旧间隔结束。"""
     first = True
-    while True:
-        time.sleep(CFG.get("probe_interval_sec", 600))
+    while not _monitor_stop.is_set():
+        interval = max(1, int(CFG.get("probe_interval_sec", 600)))
+        woke = _monitor_wake.wait(timeout=interval)
+        if _monitor_stop.is_set():
+            break
+        if woke:
+            _monitor_wake.clear()
         _monitor_step(icon, first)
         first = False
 
 def save_config_set_probe(icon, item, seconds):
     CFG["probe_interval_sec"] = seconds
     save_config()
+    _monitor_wake.set()
+    refresh_icon(icon)
     try:
-        icon.update_menu()
         icon.notify(i18n.t("notify_interval_set", seconds), i18n.t("app_name"))
     except Exception:
         pass
@@ -1161,11 +1265,8 @@ def check_update_menu(_icon=None, _item=None):
         return result
 
     def after(_result):
-        try:
-            if _icon is not None:
-                _icon.update_menu()
-        except Exception:
-            pass
+        if _icon is not None:
+            refresh_icon(_icon)
 
     update_ui.run_check_flow(check, notify_message, VERSION, lang=i18n.current_lang(),
                              on_result=after)
@@ -1178,15 +1279,10 @@ def _ask_update_choice(download):
 
 
 def apply_pending_update_and_quit():
-    """用户点「立即更新」：已在弹窗里明确同意退出，直接走 on_quit 的收尾（不再二次确认）。"""
+    """用户点「立即更新」：已在弹窗里明确同意退出，直接走退出收尾（不再二次确认）。"""
     if not PENDING_UPDATE_CMD:
         return
-    real_confirm = tray_kit.confirm_quit_dialog
-    tray_kit.confirm_quit_dialog = lambda *a, **k: {"go": True, "stop_service": False}
-    try:
-        on_quit(_TRAY_ICON, None)
-    finally:
-        tray_kit.confirm_quit_dialog = real_confirm
+    _perform_quit(_TRAY_ICON, stop_tunnels=False)
 
 
 def download_update_menu(_icon=None, _item=None):
@@ -1222,10 +1318,8 @@ def download_update_menu(_icon=None, _item=None):
             return
         if decision == "later":
             _log("update: user chose later; applies on next quit")
-        try:
-            _icon.update_menu()
-        except Exception:
-            pass
+        if _icon is not None:
+            refresh_icon(_icon)
     threading.Thread(target=worker, daemon=True).start()
 
 
@@ -1332,18 +1426,22 @@ def run_ocx(args, timeout):
     _log(f"ocx result: {joined} rc={r.returncode} out={r.stdout.strip()[-300:]!r} err={r.stderr.strip()[-300:]!r}")
     return r
 
-def ocx_health():
-    """探测本机 opencodex：/healthz + /api/startup-health。"""
+OCX_HEALTH_TIMEOUT = 6
+OCX_OFFLINE_CONFIRM = 3
+
+
+def ocx_health(timeout=OCX_HEALTH_TIMEOUT):
+    """探测本机 opencodex：/healthz + /api/startup-health（稳态默认超时 6 秒）。"""
     base = str(CFG.get("dashboard_url", "http://127.0.0.1:10100")).rstrip("/")
     try:
-        with urllib.request.urlopen(base + "/healthz", timeout=2) as resp:
+        with urllib.request.urlopen(base + "/healthz", timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8", "replace"))
         ok = bool(data and data.get("status") == "ok" and data.get("service") == "opencodex")
         port = data.get("port") if isinstance(data, dict) else None
         safety = None
         if ok:
             try:
-                with urllib.request.urlopen(base + "/api/startup-health", timeout=2) as resp2:
+                with urllib.request.urlopen(base + "/api/startup-health", timeout=timeout) as resp2:
                     sd = json.loads(resp2.read().decode("utf-8", "replace"))
                 safety = sd.get("status") if isinstance(sd, dict) else None
             except Exception:
@@ -1353,23 +1451,45 @@ def ocx_health():
         return {"ok": False, "port": None, "safety": None}
 
 _ocx_state = {"ok": False, "port": None, "safety": None}
+_ocx_fail_streak = 0
 
 def refresh_ocx_state(icon):
+    """刷新本机 opencodex 服务状态：原在线态连续失败 3 次才切离线，单次成功即清零计数。"""
+    global _ocx_fail_streak
     h = ocx_health()
-    changed = h != _ocx_state
-    _ocx_state.update(h)
+    with _lock:
+        if h["ok"]:
+            _ocx_fail_streak = 0
+            effective = h
+        elif _ocx_state.get("ok"):
+            _ocx_fail_streak += 1
+            if _ocx_fail_streak < OCX_OFFLINE_CONFIRM:
+                _log(f"ocx health transient miss ({_ocx_fail_streak}/{OCX_OFFLINE_CONFIRM}); keeping online")
+                return dict(_ocx_state)
+            _ocx_fail_streak = 0
+            effective = h
+        else:
+            _ocx_fail_streak = 0
+            effective = h
+        changed = effective != _ocx_state
+        _ocx_state.update(effective)
+        snapshot = dict(_ocx_state)
     if changed:
-        _log(f"ocx health: ok={h['ok']} port={h['port']} safety={h['safety']}")
+        _log(f"ocx health: ok={snapshot['ok']} port={snapshot['port']} safety={snapshot['safety']}")
         refresh_icon(icon)
-    return h
+    return snapshot
 
 def ocx_status_line():
-    if _ocx_state.get("ok"):
-        return i18n.t("ocx_status_online", _ocx_state.get("port") or "?")
+    with _lock:
+        ok = _ocx_state.get("ok")
+        port = _ocx_state.get("port")
+    if ok:
+        return i18n.t("ocx_status_online", port or "?")
     return i18n.t("ocx_status_offline")
 
 def ocx_safety_line():
-    s = _ocx_state.get("safety")
+    with _lock:
+        s = _ocx_state.get("safety")
     if s == "at-risk":
         return i18n.t("safety_at_risk")
     if s == "protected":
@@ -1379,10 +1499,13 @@ def ocx_safety_line():
     return i18n.t("safety_unavailable")
 
 def ocx_start_service():
+    global _ocx_fail_streak
     _log("ocx action: start requested")
     r = run_ocx(["start"], 90)
     h = ocx_health()
-    _ocx_state.update(h)
+    with _lock:
+        _ocx_fail_streak = 0
+        _ocx_state.update(h)
     if r is not None and r.returncode == 0 and h["ok"]:
         return True, i18n.t("ocx_started", h["port"])
     detail = ""
@@ -1391,10 +1514,13 @@ def ocx_start_service():
     return False, i18n.t("ocx_start_failed", detail or i18n.t("err_unknown"))
 
 def ocx_stop_service():
+    global _ocx_fail_streak
     _log("ocx action: stop requested")
     r = run_ocx(["stop"], 60)
     h = ocx_health()
-    _ocx_state.update(h)
+    with _lock:
+        _ocx_fail_streak = 0
+        _ocx_state.update(h)
     if r is not None and r.returncode == 0 and not h["ok"]:
         return True, i18n.t("ocx_stopped")
     detail = ""
@@ -1403,10 +1529,13 @@ def ocx_stop_service():
     return False, i18n.t("ocx_stop_failed", detail or i18n.t("err_unknown"))
 
 def ocx_restart_service():
+    global _ocx_fail_streak
     _log("ocx action: restart requested")
     r = run_ocx(["restart"], 180)
     h = ocx_health()
-    _ocx_state.update(h)
+    with _lock:
+        _ocx_fail_streak = 0
+        _ocx_state.update(h)
     if r is not None and r.returncode == 0 and h["ok"]:
         return True, i18n.t("ocx_restarted", h["port"])
     detail = ""
@@ -1451,44 +1580,13 @@ def ocx_monitor_loop(icon):
         except Exception:
             pass
 
-# ---------------- 启动兜底：重复启动移交 / 托盘失败可读化 ----------------
-# 重复启动：第二个实例**不再弹模态框**（用户把它当报错），改为在用户数据根写一个
-# show.request 请求文件后静默退出；常驻实例的 show_watch_loop 消费它 → 删文件并弹
-# 托盘气泡「已在运行」。落点与模板 quit.request 同约定（用户数据根），但本工具没有
-# `--quit` 入口，所以这里自持路径与消费者，不改模板借条。
-def make_show_request_path(user_data_dir):
-    """`show.request` 的路径：对齐模板 `quit.request` 的落点约定（用户数据根）。"""
-    return Path(user_data_dir) / "show.request"
+# ---------------- 启动兜底：重复启动移交（复用模板 tray_kit）/ 托盘失败可读化 ----------------
+make_show_request_path = tray_kit.make_show_request_path
+SHOW_REQUEST_PATH = tray_kit.make_show_request_path(USER_DATA_DIR)
+_show_stop = threading.Event()
 
 
-SHOW_REQUEST_PATH = make_show_request_path(USER_DATA_DIR)
-
-
-def request_show_notification():
-    """重复启动时请常驻实例报个到：写 show.request，然后由调用方静默 exit 0。
-
-    写失败只落日志——一个提示不该再制造第二个错误（失败方向：少一次气泡，不拦住退出）。
-    """
-    try:
-        SHOW_REQUEST_PATH.parent.mkdir(parents=True, exist_ok=True)
-        SHOW_REQUEST_PATH.write_text(f"{os.getpid()}\n", encoding="utf-8")
-        _log("show.request written; resident instance will notify")
-        return True
-    except Exception as exc:
-        _log(f"show.request write failed: {exc}")
-        return False
-
-
-def consume_show_request():
-    """消费一次 show.request：删文件并让常驻实例弹气泡。返回是否真的消费了。"""
-    try:
-        if not SHOW_REQUEST_PATH.exists():
-            return False
-        SHOW_REQUEST_PATH.unlink()
-    except OSError as exc:
-        # 另一个实例正在写/删同一文件：下一拍再看，不刷屏、不抛
-        _log(f"show request unreadable: {exc}")
-        return False
+def _notify_already_running():
     _log("show requested by a duplicate launch; notifying")
     icon = _TRAY_ICON
     if icon is not None:
@@ -1496,17 +1594,34 @@ def consume_show_request():
             icon.notify(i18n.t("notify_already_running"), i18n.t("app_name"))
         except Exception as exc:
             _log(f"already-running notify failed: {exc}")
-    return True
 
 
-def show_watch_loop(beat=1.0):
-    """1 秒拍消费重复启动请求（模板 quit_watch_loop 同款轮询；本工具没有 --quit）。"""
-    while True:
-        time.sleep(beat)
-        try:
-            consume_show_request()
-        except Exception as exc:
-            _log(f"show watch failed: {exc}")
+def request_show_notification():
+    """重复启动时经 tray_kit 写入 show.request 请常驻实例提示，失败仅记日志。"""
+    ok = tray_kit.request_show_existing(
+        SHOW_REQUEST_PATH.parent,
+        payload=f"{os.getpid()}\n",
+        log=_log,
+    )
+    if ok:
+        _log("show.request written; resident instance will notify")
+    return ok
+
+
+def clear_stale_show_request():
+    """主实例持有单实例锁后经 tray_kit 清理陈旧 show.request。"""
+    return tray_kit.clear_stale_show_request(SHOW_REQUEST_PATH.parent, log=_log)
+
+
+def consume_show_request():
+    """经 tray_kit 消费一次 show.request：删文件并让常驻实例弹托盘提示。"""
+    return tray_kit.consume_show_request(SHOW_REQUEST_PATH, _notify_already_running, log=_log)
+
+
+def show_watch_loop(stop_event=None, beat=1.0):
+    """经 tray_kit 按节拍轮询消费重复启动移交请求。"""
+    ev = stop_event if stop_event is not None else _show_stop
+    tray_kit.show_watch_loop(ev, SHOW_REQUEST_PATH, _notify_already_running, log=_log, beat=beat)
 
 
 def _message_box(text, title=None):
@@ -1666,51 +1781,44 @@ def smoke():
 
 
 def main():
-    global _TRAY_ICON
+    global _TRAY_ICON, _ocx_fail_streak
     if not tray_kit.acquire_single_instance("opencodex-helper", log=_log):
-        # 重复启动不再弹模态框（用户把它当报错）：写 show.request 请常驻实例弹气泡，
-        # 本进程静默退出 0。常见来源就是从 release 目录再双击一次 exe。
         _log("another instance is already running; requesting it to notify")
         request_show_notification()
         return 0
-    # 判据·启动自证：锚是「第一个字符串实参以 `startup` 开头的 log 行」—— 原来这里是 `starting`，
-    # 所以判据报「锚 0 处」（**缺启动标记本身就是缺口**：第一次/第二次启动都无法归属）。
-    # 统一用 §4.1.38 的正本措辞，并紧跟两行解析后的数据根与配置路径。
+    clear_stale_show_request()
+    _show_stop.clear()
+    _monitor_stop.clear()
+    _monitor_wake.clear()
     _log(f"startup {APP_NAME} v{VERSION} (pid {os.getpid()})")
     _log("data root: %s" % USER_DATA_DIR)
     _log("config   : %s" % CONFIG_PATH)
-    # paths 1.1.4（MUST-WIRE）：让"本实例的 exe 不可被删除/改名"由**内核**保证，
-    # 而不是由纪律保证。持有的是一个**不含 FILE_SHARE_DELETE** 的句柄 ⇒ 删除方（构建脚本 /
-    # 手工 `rm -r` / 未来的 --clean）会**大声失败**，而不是把正在运行的实例目录静默掏空
-    # （实例仍在其中运行时 release\<工具>-<版本>\ 被掏空）。
-    # 必须在**托盘创建之前**调用——晚一步，那一步的窗口期就没有保护；句柄持有到进程结束
-    # （故意不 close，寿命就是进程寿命）；拿不到只记一行日志，绝不拦住启动（D3.2）；
-    # dev 态由模板自己跳过（保护 python.exe 无意义）。
     paths.hold_exe_delete_guard(log=_log)
 
-    # G4.1 条款 3/5：启动自愈——存量 Run 键指向的 exe 已消失（换版本目录被删）时，
-    # 静默重写到当前正确位置（优先稳定安装位 INSTALL_EXE，见 template/autostart）。
-    # 放在 --smoke 早退之后：冒烟是只读检查，不得改写用户真实注册表（工程·测试只读）。
     autostart.migrate_autostart(log=_log)
-    # 更新脚本在托盘退出后才跑，要是被打断（重启/被杀/半路消失），那份解压好的
-    # 整包（实测 ~50MB/次）就烂在 %TEMP% 里没人知道——启动扫一次。只清一小时前的：
-    # 正在进行的更新，其暂存目录是刚建的。清扫失败不抛，拦不住启动。
-    swept = update_helper.sweep_stale_update_dirs()
+    temp_swept = temp_kit.sweep(log=_log)
+    if temp_swept:
+        _log(f"temp housekeeping: swept {temp_swept} stale temp dir(s)")
+    swept = update_helper.sweep_stale_update_dirs(extra_dirs=[UPDATE_DIR])
     if swept:
-        _log(f"update housekeeping: swept {swept} stale update dir(s) from TEMP")
-    # 上次更新失败的通知也只能等下次启动说（更新脚本自删了）。marker 读一次即删，
-    # 所以先取出来；图标还没 run、通知发不出去，先留在闭包里，到 setup 回调再发。
-    # 模板返回的是中文人话串（详情它已自己写进 update.log），这里只取"失败过"这个事实，
-    # 文案走 i18n，否则英文界面会弹出一句中文（中英双语 i18n 回归）。
+        _log(f"update housekeeping: swept {swept} stale update dir(s)")
     failed_note = update_helper.pop_failed_update_note(UPDATE_DIR, log=_log)
 
-    threading.Thread(target=scan_all_tokens, daemon=True).start()
+    _token_scan_done.clear()
+
+    def _boot_scan_tokens():
+        try:
+            scan_all_tokens()
+        finally:
+            _token_scan_done.set()
+
+    threading.Thread(target=_boot_scan_tokens, daemon=True).start()
     threading.Thread(target=initial_probe_all, daemon=True).start()
-    # boot 编排（用户需求：工具启动→拉服务→就绪后起隧道）：
-    # service_link.ensure_running 一次性收敛（已在跑→收养；没跑→启动+等就绪），
-    # on_ready 后逐 enabled 目标起隧道（幂等 start_target，密码型缺令牌会引导输入）。
+
     def _boot_orchestrate():
         def _start_tunnels():
+            if not _token_scan_done.wait(timeout=15.0):
+                _log("boot tunnel: token scan timed out after 15s; continuing with known status")
             for t in enabled_targets():
                 try:
                     ok, msg = start_target(t)
@@ -1725,7 +1833,6 @@ def main():
             launch=_launch_ocx,
             terminate=lambda h: run_ocx(["stop"], 60),
             log=_log)
-        #☑「服务就绪后启动隧道」的 gate（蓝本第 5 段）。默认 True=boot 编排原行为。
         if CFG.get("start_tunnels_with_service", True):
             ocx_service.on_ready(_start_tunnels)
         ok, msg = ocx_service.ensure_running(timeout=90.0)
@@ -1744,23 +1851,25 @@ def main():
                 pass
 
     threading.Thread(target=startup_update_check, name="ocx-update-check", daemon=True).start()
-    _ocx_state.update(ocx_health())
-    _log(f"ocx initial health: ok={_ocx_state['ok']} port={_ocx_state['port']} safety={_ocx_state['safety']}")
+    init_h = ocx_health()
+    with _lock:
+        _ocx_fail_streak = 0
+        _ocx_state.update(init_h)
+        init_ok = bool(_ocx_state.get("ok"))
+        init_port = _ocx_state.get("port")
+        init_safety = _ocx_state.get("safety")
+        init_tunnels = global_connected_count() > 0
+    _log(f"ocx initial health: ok={init_ok} port={init_port} safety={init_safety}")
     tray_icons.tray_icons.init()
-    # 初态与运行期同源（同一个 _tray_state_key）：服务健康此刻已探测，隧道取当前 _state。
-    # 首探可能还没回 ⇒ 初态只反映服务维度，首个监控拍后纠正（与 reme 初始化一致，
-    # 不阻塞启动同步等探测）。
-    initial_state = _tray_state_key(bool(_ocx_state.get("ok")), global_connected_count() > 0)
+    initial_state = _tray_state_key(init_ok, init_tunnels)
     icon = pystray.Icon("opencodex-helper", icon=tray_icons.tray_icons.get(initial_state),
                         title=f'{i18n.t("app_name")} v{VERSION}', menu=build_menu())
     tray_icons.tray_icons.bind(icon, initial_state)
-    _TRAY_ICON = icon   # MenuSignature 的重建动作要用（状态变更处只调 refresh_icon）
+    _TRAY_ICON = icon
     threading.Thread(target=monitor_loop, args=(icon,), daemon=True).start()
     threading.Thread(target=ocx_monitor_loop, args=(icon,), daemon=True).start()
-    # 第②拍：菜单开着时被推迟的重画在这里补上（探针间隔最长 30 分钟，不能靠它）。
     threading.Thread(target=menu_refresh_loop, name="ocx-menu-refresh", daemon=True).start()
-    # 重复启动移交：第二个实例写 show.request，这里消费它 → 托盘气泡「已在运行」。
-    threading.Thread(target=show_watch_loop, name="ocx-show-watch", daemon=True).start()
+    threading.Thread(target=show_watch_loop, args=(_show_stop,), name="ocx-show-watch", daemon=True).start()
 
     def _setup_tray(_icon):
         # 传入自定义 setup 后，pystray 不会再自动设置 visible=True。

@@ -110,10 +110,12 @@ def _raise_quiet(*_a, **_k):
 
 
 def _leg(fn):
-    """跑一条腿，无论如何都还原补丁与 Tk 桩。"""
+    """跑一条腿，等待异步退出工作线程结束后再还原补丁与 Tk 桩。"""
     icon = _Icon()
     try:
-        fn(icon)
+        worker = fn(icon)
+        if worker is not None and hasattr(worker, "join"):
+            worker.join(timeout=5.0)
     finally:
         M.tray_kit.confirm_quit_dialog = _orig_confirm
         M.kill_target_procs = _orig_kill

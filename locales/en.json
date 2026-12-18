@@ -97,7 +97,7 @@
   "token_deploy_cancelled": "Deployment cancelled (the key was generated; you can deploy it later)",
   "token_deploy_failed": "Public-key deployment failed: %s",
   "token_done": "Token generated and deployed to %s",
-  "quit_checkbox": "Also stop the current tunnels (including externally started ones)",
+  "quit_checkbox": "Also stop tunnels started by this helper",
   "quit_native_text": "Quit opencodex-helper? Cleanup follows your saved setting (editable in the config afterwards).",
   "dup_hint": "See the icon in the notification area; this launch was cancelled and no second tray was opened.",
   "quit_confirm_yes": "Quit",

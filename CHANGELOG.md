@@ -5,10 +5,10 @@ The tagging convention matches the versions in this file.
 
 ## Unreleased
 - **密码主机密钥确认去 shell 注入与错密缓存清理**：`ensure_plink_hostkey` 改为参数列表直接调用 `plink.exe` 并通过 stdin 发送确认，消除 `cmd.exe` 特殊字符解析风险；连接或公钥部署失败时自动清除对应目标的内存密码缓存。
-- **配置持久化补全与原子写盘**：`save_config` 纳入 `start_tunnels_with_service`，保留 `language` 及已有未知键，改为带锁的同目录临时文件原子替换落盘。
-- **目标编辑回填与状态同步**：修复 `dialog_edit_target` 字段解包错位导致编辑弹窗名称/用户名/主机空白的问题；编辑目标改变连接标识后自动停止旧隧道并清理旧缓存状态。
-- **隧道自愈状态收敛**：`ensure_target_healed` 重连成功后复位连续失败计数并返回成功标志，`monitor_loop` 据此保留连通态，避免将已恢复隧道覆盖回断开并误发通知。
-- **构建脚本、文档与测试隔离清理**：移除 `.cache/` 遗留日志并在 `.gitignore` 忽略；`build.bat` 清理非 ASCII 注释、使用绝对路径调用 PowerShell 且改由 `PATH` / `PYTHON_EXE` 解析 Python；补齐 `tests/test_startup_path.py`、`tests/test_tunnel_heal.py` 与 CI `Import check` 的运行隔离并新增回归测试。
+- **模板共享能力接入与启动清扫**：`src/app_params.py` 声明 `AUTOSTART_TARGET = "runtime"` 并修正 `_state_icon` 箭头右翼顶点坐标；配置原子写接入 `template.config_kit.save_json_config`，重复启动移交接入 `template.tray_kit` 公共函数；启动期接入 `temp_kit.sweep(log=_log)` 与 `update_helper.sweep_stale_update_dirs(extra_dirs=[UPDATE_DIR])`。
+- **健康探测、自愈与隧道生命周期加固**：`probe_target` 区分本机命令缺失（保留现态）与网络超时（明确判不健康），远端 `/healthz` 改用 `json.loads()` 校验 `service == "opencodex"`；`ocx_health` 超时放宽至 6 秒并增加连续 3 次失败防抖（单次成功与显式停服均复位计数），全文件用 `_lock` 保护 `_ocx_state`；密钥反向隧道收紧远端绑定为 `127.0.0.1`；按目标加锁串行化启停、启动编排等待令牌扫描完成事件（带超时）、`kill_target_procs` 补充等待与超时强杀兜底；`ensure_target_healed` 自愈成功后同步重置计数与退避窗口，`monitor_loop` 改为可唤醒等待使刷新间隔修改立即生效。
+- **UI 线程安全与退出交互优化**：`ask_password` 经 `ui_post` 封送到唯一 Tk 线程；`generate_token_for_target` 复用已存在的助手密钥对避免交互覆盖阻塞，并将密钥生成与公钥部署迁出 Tk 线程；抽取 `_perform_quit` 供确认退出与立即更新共用并移除运行时猴补丁，`on_quit` 迁出托盘回调线程并防重入；统一所有菜单刷新走 `MENU_SIG`；修正退出勾选框文案与 `load_config` 显式空 `targets` 保活逻辑。
+- **构建脚本、依赖清单与测试隔离清理**：补齐 `requirements.txt` 与 CI 保持一致，`build.bat` 随包交付 `CHANGELOG.md` 与 `LICENSE`；移除 `.cache/` 遗留日志并在 `.gitignore` 忽略；`build.bat` 清理非 ASCII 注释、使用绝对路径调用 PowerShell 且改由 `PATH` / `PYTHON_EXE` 解析 Python；补齐测试隔离并扩充回归测试。
 
 ## 1.2.12
 - **崩溃日志与临时目录治理升级**：模板借条更新至 `786273a`（`temp_kit 1.1.0`），启动失败日志落盘至 `logs/crash/` 并在首选目录不可写时兜底至 `%TEMP%\opencodex-helper\crash\`，补齐临时目录泄漏检查与自检脚本。VERSION 1.2.11 -> 1.2.12。

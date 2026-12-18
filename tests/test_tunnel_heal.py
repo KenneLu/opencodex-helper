@@ -37,7 +37,7 @@ check("命令行含 ExitOnForwardFailure=yes", "ExitOnForwardFailure=yes" in cmd
 check("命令行含 ServerAliveInterval=30 / CountMax=3",
       "ServerAliveInterval=30" in cmd and "ServerAliveCountMax=3" in cmd)
 check("命令行含 -N 与 -R 段", "-N" in cmd and "-R" in cmd)
-check("-R 端口段形态", cmd[cmd.index("-R") + 1] == "1:127.0.0.1:10100")
+check("-R 端口段形态（收紧至远端 127.0.0.1）", cmd[cmd.index("-R") + 1] == "127.0.0.1:1:127.0.0.1:10100")
 
 # ---- ② N=3 确认：前两次不动手 ----
 calls = {"n": 0}
@@ -144,8 +144,8 @@ hdr = [ln for ln in open("src/template/tunnel_kit/tunnel_kit.py", encoding="utf-
        if "TEMPLATE-VER" in ln]
 # Wave 2：tunnel_kit 不再是本地副本，而是 submodule 借条里的 kit 正本 →
 # 头型是 kit 的 TEMPLATE-MODULE（TEMPLATE-FROM 只在拷贝模式存在）。仍钉语义版本 0.1.2。
-check("借条件 VER=0.1.2（kit 头型 TEMPLATE-MODULE）",
-      bool(hdr) and "0.1.2" in hdr[0] and "TEMPLATE-MODULE" in hdr[0], hdr)
+check("借条件 VER=0.2.0（kit 头型 TEMPLATE-MODULE）",
+      bool(hdr) and "0.2.0" in hdr[0] and "TEMPLATE-MODULE" in hdr[0], hdr)
 
 check("temp dir cleaned up (no %TEMP% leak)", rmtree_cleanup(_TMP), str(_TMP))
 print("TUNNEL HEAL TEST " + ("FAILED: " + ",".join(FAILS) if FAILS else "OK"), flush=True)

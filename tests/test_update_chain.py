@@ -110,7 +110,9 @@ _real_system = os.system
 os.system = lambda cmd: system_calls.append(cmd) or 0    # 只为捕获，不真的执行
 M.tray_kit.confirm_quit_dialog = lambda *a, **k: {"go": True, "stop_service": False}
 try:
-    M.on_quit(_Icon(), None)
+    _quit_worker = M.on_quit(_Icon(), None)
+    if _quit_worker is not None:
+        _quit_worker.join(timeout=5.0)
 finally:
     os.system = _real_system
 check("quit launches the stored apply script",
