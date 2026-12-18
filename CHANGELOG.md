@@ -3,7 +3,7 @@
 All notable changes to opencodex-helper are documented here.
 The tagging convention matches the versions in this file.
 
-## Unreleased
+## 1.2.13
 - **密码主机密钥确认去 shell 注入与错密缓存清理**：`ensure_plink_hostkey` 改为参数列表直接调用 `plink.exe` 并通过 stdin 发送确认，消除 `cmd.exe` 特殊字符解析风险；连接或公钥部署失败时自动清除对应目标的内存密码缓存。
 - **模板共享能力接入与启动清扫**：`src/app_params.py` 声明 `AUTOSTART_TARGET = "runtime"` 并修正 `_state_icon` 箭头右翼顶点坐标；配置原子写接入 `template.config_kit.save_json_config`，重复启动移交接入 `template.tray_kit` 公共函数；启动期接入 `temp_kit.sweep(log=_log)` 与 `update_helper.sweep_stale_update_dirs(extra_dirs=[UPDATE_DIR])`。
 - **健康探测、自愈与隧道生命周期加固**：`probe_target` 区分本机命令缺失（保留现态）与网络超时（明确判不健康），远端 `/healthz` 改用 `json.loads()` 校验 `service == "opencodex"`；`ocx_health` 超时放宽至 6 秒并增加连续 3 次失败防抖（单次成功与显式停服均复位计数），全文件用 `_lock` 保护 `_ocx_state`；密钥反向隧道收紧远端绑定为 `127.0.0.1`；按目标加锁串行化启停、启动编排等待令牌扫描完成事件（带超时）、`kill_target_procs` 补充等待与超时强杀兜底；`ensure_target_healed` 自愈成功后同步重置计数与退避窗口，`monitor_loop` 改为可唤醒等待使刷新间隔修改立即生效。

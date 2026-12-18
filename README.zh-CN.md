@@ -1,4 +1,4 @@
-# opencodex 助手（opencodex-helper）v1.2.12
+# opencodex 助手（opencodex-helper）v1.2.13
 
 [English](README.md) | **简体中文**
 
