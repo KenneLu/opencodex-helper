@@ -1,15 +1,5 @@
 {
-  "targets": [
-    {
-      "name": "Ubuntu24.04",
-      "user": "xzy_admin",
-      "host": "192.168.190.128",
-      "port": 22,
-      "key": "",
-      "remote_port": 10100,
-      "enabled": true
-    }
-  ],
+  "targets": [],
   "local_port": 10100,
   "probe_interval_sec": 600,
   "ssh_connect_timeout_sec": 6,

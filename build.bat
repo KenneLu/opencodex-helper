@@ -113,8 +113,8 @@ if exist "%RELEASE_DIR%" (
   exit /b 1
 )
 
-echo [GATE] py_compile src\main.py + src\icons.py + src\app_params.py + src\template ...
-"%PY%" -m py_compile src\main.py src\icons.py src\app_params.py src\template\appconfig\appconfig.py src\template\autostart\autostart.py src\template\config_kit\config_kit.py src\template\i18n\i18n.py src\template\update_helper\update_helper.py src\template\paths\paths.py src\template\log_kit\log_kit.py src\template\tray_kit\tray_kit.py
+echo [GATE] py_compile src\main.py + src\tunnel_manager.py + src\icons.py + src\app_params.py + src\template ...
+"%PY%" -m py_compile src\main.py src\tunnel_manager.py src\icons.py src\app_params.py src\template\appconfig\appconfig.py src\template\autostart\autostart.py src\template\config_kit\config_kit.py src\template\i18n\i18n.py src\template\icons\icons.py src\template\tunnel_kit\tunnel_kit.py src\template\tunnel_ui\tunnel_ui.py src\template\update_helper\update_helper.py src\template\paths\paths.py src\template\log_kit\log_kit.py src\template\tray_kit\tray_kit.py
 if errorlevel 1 (
   echo [ERROR] compile gate failed.
   if not defined NOPAUSE pause
@@ -240,6 +240,7 @@ if errorlevel 1 (
 echo [BUILD] PyInstaller onedir noconsole ...
 "%PY%" -m PyInstaller --noconfirm --clean --onedir --noconsole ^
   --name %APPNAME% ^
+  --paths src ^
   --version-file "%VERSION_INFO%" ^
   --icon "%~dp0%APPNAME%-taskbar.ico" ^
   --distpath build\dist_tmp ^
@@ -253,6 +254,9 @@ echo [BUILD] PyInstaller onedir noconsole ...
   --add-data "%~dp0locales;locales" ^
   --collect-all psutil ^
   --collect-all tkinter ^
+  --hidden-import tunnel_manager ^
+  --hidden-import template.tunnel_kit ^
+  --hidden-import template.tunnel_ui ^
   --hidden-import pystray ^
   --hidden-import PIL.ImageDraw
 if errorlevel 1 (

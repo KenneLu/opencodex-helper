@@ -1,4 +1,4 @@
-# opencodex-helper (opencodex 助手) v1.2.13
+# opencodex-helper (opencodex 助手) v1.2.14
 
 **English** | [简体中文](README.zh-CN.md)
 
@@ -6,7 +6,7 @@ Windows tray tool that forwards **port 10100 on multiple SSH targets** to **loca
 
 ## Core capabilities
 
-- **Multi-target reverse SSH tunnels**: manages multiple enabled targets with periodic probing, automatic reconnection with exponential backoff for key-authenticated targets, and bounded cleanup (only terminates tunnel processes owned by this helper, leaving externally started tunnels untouched).
+- **Multi-target reverse SSH tunnels**: manages multiple enabled targets via system OpenSSH with periodic probing, automatic reconnection with exponential backoff for key-authenticated targets, one-click host discovery/import from `~/.ssh/config`, an on-demand target manager window, and bounded cleanup (only terminates tunnel processes owned by this helper, leaving externally started tunnels untouched).
 - **Local opencodex service control**: starts, stops, and restarts the local opencodex service via `ocx`, probes `/healthz` and `/api/startup-health`, and optionally launches enabled tunnels automatically once the local service becomes ready (`start_tunnels_with_service`).
 - **Bilingual tray UI**: all menu labels, dialogs, status lines, and notifications are localized (`locales/zh.json` and `locales/en.json`), with instant switching persisted in `config.json`.
 - **Resilient startup and single-instance handoff**: duplicate launches write `show.request` and exit quietly while the running instance raises a tray balloon; unwritable log directories degrade cleanly without crashing startup; tray creation failures in restricted sessions present a readable dialog and write per-incident crash logs under `%LOCALAPPDATA%\opencodex-helper\logs\crash\`.
@@ -25,9 +25,7 @@ Launch `opencodex-helper.exe` from its unpacked directory; a tray icon appears i
 | Download and update | Downloads the new release (SHA-256 verified) with progress dialog; applies after tray exit |
 | Open opencodex panel | Opens the dashboard in a browser (also the double-click default action) |
 | Start / Stop / Restart opencodex service | Runs `ocx start / stop / restart` and reports the result |
-| ssh targets ▸ | Per-target row `☑/☐ name host ●/○ 🔑/🚫/?` (click to toggle), plus add/edit/remove target, generate SSH token, and rescan tokens |
-| Start all / Stop all ssh tunnels | Starts or stops all enabled tunnels |
-| Start tunnels when service is ready | Persisted toggle (`start_tunnels_with_service`, default on) controlling boot orchestration |
+| ssh targets ▸ | Unified tunnel submenu: status summary, per-target toggle rows, check now, connect/disconnect all, auto-connect on startup, **Discover Local SSH Hosts…** (`~/.ssh/config`), scan local SSH keys, **Manage Tunnel Targets…**, and **Generate / Deploy SSH Key (Password Push)…** |
 | Open opencodex folder / Open helper log folder | Opens the local opencodex data directory or `%LOCALAPPDATA%\opencodex-helper\logs\` |
 | Autostart | Manages `HKCU\...\Run\opencodex-helper` (per-user) and repairs stale paths on startup |
 | Status refresh interval | 20 s / 1 min / 5 min / 10 min / 30 min / 1 h, persisted in `config.json` |
@@ -47,9 +45,9 @@ The tray icon combines **opencodex service health × any enabled tunnel connecte
 
 ## Authentication
 
-- **SSH key (recommended)**: uses the target's `key` path or default keys under `~/.ssh`. Availability is scanned automatically at startup.
-- **Password fallback**: uses bundled `plink.exe` (`bin/plink.exe`) invoked with direct argument lists (no shell interpolation). Passwords are kept in memory for the current session only, never written to disk, and cleared from cache on connection failure.
-- **One-click token generation**: runs `ssh-keygen` to generate an ed25519 key and appends the public key to the target's `~/.ssh/authorized_keys`.
+- **SSH key via OpenSSH (recommended)**: uses system OpenSSH (`ssh.exe`) with the target's `key` path, default keys under `~/.ssh`, or OpenSSH Agent. Hosts from `~/.ssh/config` can be discovered, reachability-tested, and imported with one click.
+- **Optional `plink.exe` extension (password fallback & one-click key deployment)**: bundled `bin/plink.exe` is kept as a tool-specific extension for targets without a deployed key yet (password-based fallback and one-click public-key push to `~/.ssh/authorized_keys`), invoked with direct argument lists (no shell interpolation). Passwords stay in session memory only, never touch disk, and are cleared on failure.
+- **One-click key deployment**: runs `ssh-keygen` to generate/reuse an ed25519 key and appends the public key to the target's `~/.ssh/authorized_keys`.
 
 ## Configuration (`config.json`)
 
@@ -60,8 +58,8 @@ User data lives in `%LOCALAPPDATA%\opencodex-helper\` (`config.json`, `logs\`, `
   "targets": [
     {
       "name": "Ubuntu24.04",
-      "user": "xzy_admin",
-      "host": "192.168.190.128",
+      "user": "ubuntu",
+      "host": "192.0.2.10",
       "port": 22,
       "key": "",
       "remote_port": 10100,
@@ -88,7 +86,7 @@ User data lives in `%LOCALAPPDATA%\opencodex-helper\` (`config.json`, `logs\`, `
 
 ## Packaging and development
 
-- Source layout: `src/main.py`, `src/app_params.py` (tool parameter card), `src/template/` (git submodule pointing to `my-diy-tool-template`), `locales/`, `bin/plink.exe`, `build.bat`, and `.github/workflows/`.
+- Source layout: `src/main.py`, `src/tunnel_manager.py`, `src/app_params.py` (tool parameter card), `src/template/` (git submodule pointing to `my-diy-tool-template`), `locales/`, `bin/plink.exe`, `build.bat`, and `.github/workflows/`.
 - Local build: `build.bat nopause` runs compile checks, i18n checks, `--lang-audit`, unit tests (`tests/test_*.py`), local OTA verification, PyInstaller packaging, and frozen `--smoke` into `release\opencodex-helper-<version>\`.
 - Releases: pushing a `v<semver>` tag triggers `.github/workflows/release.yml` to build and publish the `.zip` and `.zip.sha256` assets on GitHub Releases.
 - Runtime logs: `%LOCALAPPDATA%\opencodex-helper\logs\opencodex-helper.log` (rotating, 1 MB × 3).

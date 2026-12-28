@@ -3,6 +3,11 @@
 All notable changes to opencodex-helper are documented here.
 The tagging convention matches the versions in this file.
 
+## 1.2.14
+- **接入 `diy-tool-kit v1.0.1` 统一 OpenSSH 隧道编排与发现导入**：推进 `src/template` 借条至 `8cd6362`（`tunnel_kit 0.4.0` / `tunnel_ui 1.1.0` / `icons 2.2.0`），新增薄壳 `src/tunnel_manager.py` 复用 `TunnelManager`、系统全路径 OpenSSH 命令行与 `~/.ssh/config` 主机发现/免密连通测试/一键导入，同时保留 `bin/plink.exe` 作为受登记的密码兜底与一键推公钥专属扩展，并始终执行 `stop_adopted=False`（仅终止本助手持有的 OWNED 句柄）。
+- **常驻 Tk 队列泵与统一托盘/管理窗交互**：将唯一 `ocx-ui` 线程升级为常驻隐藏 `tk.Tk()` + 25ms `after` 队列泵（保留同步 `ui_post` 并新增非阻塞 `ui_post_async` 消除弹窗后台回调死锁）；托盘「ssh 目标」子菜单切换为 `tunnel_ui.build_tunnel_menu_items`（收敛原顶层重复项，保留底部密码推公钥入口），支持直达主机发现弹窗与按需单实例 `TunnelTabFrame` 管理窗，`_menu_signature()` 并入 `menu_signature_part()`，`monitor_loop` 升级为先探后等 + 即时唤醒。
+- **高清 16px–64px 角标与公开仓脱敏**：`src/app_params.py` 切换为 2 参尺寸感知绘制器 + `template.icons.tunnel_badge_artist` / `draw_tunnel_badge` 重生成全套状态帧；清理 `config.json`、源码、测试与双语 README 中的演示占位地址为 RFC 5737 文档网段与出厂空列表，同步更新 `build.bat`、CI 工作流与回归单测。
+
 ## 1.2.13
 - **密码主机密钥确认去 shell 注入与错密缓存清理**：`ensure_plink_hostkey` 改为参数列表直接调用 `plink.exe` 并通过 stdin 发送确认，消除 `cmd.exe` 特殊字符解析风险；连接或公钥部署失败时自动清除对应目标的内存密码缓存。
 - **模板共享能力接入与启动清扫**：`src/app_params.py` 声明 `AUTOSTART_TARGET = "runtime"` 并修正 `_state_icon` 箭头右翼顶点坐标；配置原子写接入 `template.config_kit.save_json_config`，重复启动移交接入 `template.tray_kit` 公共函数；启动期接入 `temp_kit.sweep(log=_log)` 与 `update_helper.sweep_stale_update_dirs(extra_dirs=[UPDATE_DIR])`。

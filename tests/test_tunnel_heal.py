@@ -38,6 +38,11 @@ check("命令行含 ServerAliveInterval=30 / CountMax=3",
       "ServerAliveInterval=30" in cmd and "ServerAliveCountMax=3" in cmd)
 check("命令行含 -N 与 -R 段", "-N" in cmd and "-R" in cmd)
 check("-R 端口段形态（收紧至远端 127.0.0.1）", cmd[cmd.index("-R") + 1] == "127.0.0.1:1:127.0.0.1:10100")
+check("密钥隧道命令行在目标主机前含 '--' 防选项注入",
+      "--" in cmd and cmd[cmd.index("--") + 1] == M.conn_str(t), repr(cmd))
+probe_cmd = M.ssh_args(t, ["-o", "PreferredAuthentications=publickey", M.conn_str(t), "true"])
+check("探测/令牌扫描命令行在目标主机前含 '--' 防选项注入",
+      "--" in probe_cmd and probe_cmd[probe_cmd.index("--") + 1] == M.conn_str(t), repr(probe_cmd))
 
 # ---- ② N=3 确认：前两次不动手 ----
 calls = {"n": 0}
@@ -144,8 +149,94 @@ hdr = [ln for ln in open("src/template/tunnel_kit/tunnel_kit.py", encoding="utf-
        if "TEMPLATE-VER" in ln]
 # Wave 2：tunnel_kit 不再是本地副本，而是 submodule 借条里的 kit 正本 →
 # 头型是 kit 的 TEMPLATE-MODULE（TEMPLATE-FROM 只在拷贝模式存在）。仍钉语义版本 0.1.2。
-check("借条件 VER=0.2.0（kit 头型 TEMPLATE-MODULE）",
-      bool(hdr) and "0.2.0" in hdr[0] and "TEMPLATE-MODULE" in hdr[0], hdr)
+check("借条件 VER=0.4.0（kit 头型 TEMPLATE-MODULE）",
+      bool(hdr) and "0.4.0" in hdr[0] and "TEMPLATE-MODULE" in hdr[0], hdr)
+
+# ---- ⑥ 统一模板能力回归：OpenSSH 发现导入 / stop_adopted=False 红线 / 统一子菜单 / 非阻塞管理窗 ----
+import threading as _th  # noqa: E402
+from template import tunnel_ui  # noqa: E402
+
+_ssh_cfg = Path(_TMP) / "ssh_config"
+_ssh_cfg.write_text(
+    "Host github.com\n"
+    "  HostName github.com\n"
+    "  User git\n"
+    "\n"
+    "Host dev-box # lab vm\n"
+    "  HostName 192.0.2.25\n"
+    "  User ubuntu\n"
+    "  Port 2222\n",
+    encoding="utf-8",
+)
+_cands = tunnel_kit.scan_ssh_config_hosts(
+    config_path=_ssh_cfg,
+    default_remote_port=10100,
+    include_git_hosts=False,
+    existing_targets=[],
+)
+check("OpenSSH ~/.ssh/config 发现过滤 Git 主机并解析真实目标",
+      len(_cands) == 1 and _cands[0]["name"] == "dev-box"
+      and _cands[0]["host"] == "192.0.2.25" and _cands[0]["port"] == 2222,
+      repr(_cands))
+
+_merged, _added = tunnel_ui.merge_discovered_targets([], _cands, default_remote_port=10100)
+_merged2, _added2 = tunnel_ui.merge_discovered_targets(_merged, _cands, default_remote_port=10100)
+check("发现导入合并去重且补齐默认远端端口 10100",
+      len(_added) == 1 and _added[0]["remote_port"] == 10100 and len(_added2) == 0,
+      repr((_added, _added2)))
+
+# stop_adopted=False 硬红线：即使外部传 stop_adopted=True，也不得扫系统进程表
+_adopted_called = []
+_orig_stop_adopted = tunnel_kit.stop_adopted_processes
+_orig_stop_target = M.stop_target
+try:
+    tunnel_kit.stop_adopted_processes = lambda *a, **k: _adopted_called.append((a, k)) or 0
+    M.stop_target = lambda _t: (True, "stopped")
+    M.TUNNEL_MANAGER.disconnect_target(t, stop_adopted=True)
+    M.TUNNEL_MANAGER.disconnect_all(stop_adopted=True)
+    check("TUNNEL_MANAGER 断开强制守住 stop_adopted=False（零进程表扫描）",
+          _adopted_called == [], repr(_adopted_called))
+finally:
+    tunnel_kit.stop_adopted_processes = _orig_stop_adopted
+    M.stop_target = _orig_stop_target
+
+# 统一托盘子菜单包含发现主机、管理目标与密码推公钥专属入口，且隐藏重复巡检间隔子菜单
+M.i18n.init("zh")
+_tmenu = M.build_targets_menu()
+_tlabels = [str(it.text) for it in _tmenu.items if isinstance(it.text, str)]
+check("ssh 目标子菜单含 OpenSSH 发现主机、管理窗与密码推公钥扩展入口",
+      any("发现本机 SSH 主机" in s for s in _tlabels)
+      and any("管理隧道目标" in s for s in _tlabels)
+      and M.i18n.t("menu_gen_token") in _tlabels
+      and not any("巡检间隔" in s for s in _tlabels),
+      repr(_tlabels))
+
+# 唯一 Tk 线程常驻泵：打开 TunnelTabFrame 管理窗期间 ui_post_async 不死锁，销毁时清理引用
+_async_ran = _th.Event()
+_win_ok = {}
+
+
+def _probe_mgr_window():
+    M._open_tunnel_manager_window()
+    tab = M._tunnel_mgr_win.get("tab")
+    win = M._tunnel_mgr_win.get("win")
+    _win_ok["alive"] = bool(win is not None and win.winfo_exists())
+    _win_ok["verify"] = tab.verify_widgets() if tab is not None else ["missing"]
+    _win_ok["stop_adopted"] = getattr(tab, "stop_adopted", None)
+    # 模拟后台线程在窗口存活期间经 ui_post_async 回传 UI 更新
+    _bg = _th.Thread(target=lambda: M.ui_post_async(lambda: _async_ran.set()), daemon=True)
+    _bg.start()
+    _bg.join(timeout=3.0)
+
+
+M.ui_post(_probe_mgr_window)
+_async_ok = _async_ran.wait(timeout=3.0)
+M.ui_post(lambda: M._tunnel_mgr_win["win"].destroy() if M._tunnel_mgr_win.get("win") else None)
+check("管理窗嵌入 TunnelTabFrame 且 stop_adopted=False，期间 ui_post_async 零死锁",
+      _win_ok.get("alive") is True and _win_ok.get("verify") == []
+      and _win_ok.get("stop_adopted") is False and _async_ok
+      and M._tunnel_mgr_win.get("win") is None,
+      repr((_win_ok, _async_ok, M._tunnel_mgr_win)))
 
 check("temp dir cleaned up (no %TEMP% leak)", rmtree_cleanup(_TMP), str(_TMP))
 print("TUNNEL HEAL TEST " + ("FAILED: " + ",".join(FAILS) if FAILS else "OK"), flush=True)

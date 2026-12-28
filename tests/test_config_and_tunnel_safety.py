@@ -38,7 +38,7 @@ try:
     M.PLINK_PATH = _fake_plink
     M.run_hidden = lambda cmd, **kw: _captured_run.append((cmd, kw))
 
-    _t_pw = {"name": "vm-pw", "user": "alice", "host": "10.0.0.2", "port": 2222,
+    _t_pw = {"name": "vm-pw", "user": "alice", "host": "192.0.2.2", "port": 2222,
              "key": "", "remote_port": 10100, "enabled": True}
     _tricky_pw = 'p&a|s^s "word" %TEMP%'
     M.ensure_plink_hostkey(_t_pw, _tricky_pw)
@@ -63,7 +63,7 @@ _orig_hostkey = M.ensure_plink_hostkey
 _orig_subproc = M.subprocess
 _orig_time = M.time
 try:
-    _t_badpw = {"name": "vm-badpw", "user": "bob", "host": "10.0.0.3", "port": 22,
+    _t_badpw = {"name": "vm-badpw", "user": "bob", "host": "192.0.2.3", "port": 22,
                 "key": "", "remote_port": 10100, "enabled": True}
     _k_badpw = M.target_key(_t_badpw)
     M._token_status[_k_badpw] = False
@@ -109,27 +109,27 @@ check("save_config leaves no .tmp file behind", not _left_tmps, repr(_left_tmps)
 # ---------- 3. dialog_edit_target 初始值回填与编辑目标后清理旧隧道 ----------
 _fields = [
     ("名称", "name", "Ubuntu24.04"),
-    ("用户名", "user", "xzy_admin"),
-    ("主机 / IP", "host", "192.168.190.128"),
+    ("用户名", "user", "ubuntu"),
+    ("主机 / IP", "host", "192.0.2.10"),
     ("SSH 端口", "port", "22"),
     ("远端端口", "remote_port", "10100"),
 ]
-_sample_t = {"name": "ProdVM", "user": "ops", "host": "10.1.2.3", "port": 2222, "remote_port": 10200}
+_sample_t = {"name": "ProdVM", "user": "ops", "host": "198.51.100.3", "port": 2222, "remote_port": 10200}
 _init_edit = M._target_dialog_init(_fields, _sample_t)
 _init_add = M._target_dialog_init(_fields, None)
 check("edit dialog populates name/user/host/port/remote_port",
-      _init_edit == {"name": "ProdVM", "user": "ops", "host": "10.1.2.3",
+      _init_edit == {"name": "ProdVM", "user": "ops", "host": "198.51.100.3",
                      "port": "2222", "remote_port": "10200"},
       repr(_init_edit))
 check("add dialog populates defaults",
-      _init_add == {"name": "Ubuntu24.04", "user": "xzy_admin", "host": "192.168.190.128",
+      _init_add == {"name": "Ubuntu24.04", "user": "ubuntu", "host": "192.0.2.10",
                     "port": "22", "remote_port": "10100"},
       repr(_init_add))
 
 # 编辑改变 host/port 后停止旧隧道并清理旧 target_key 缓存
 _old_proc = types.SimpleNamespace(pid=99999, terminated=False)
 _old_proc.terminate = lambda: setattr(_old_proc, "terminated", True)
-_t_edit = {"name": "VM1", "user": "u1", "host": "10.0.0.10", "port": 22,
+_t_edit = {"name": "VM1", "user": "u1", "host": "192.0.2.10", "port": 22,
            "key": "", "remote_port": 10100, "enabled": True}
 _old_k = M.target_key(_t_edit)
 M._tunnel_procs[_old_k] = _old_proc
@@ -137,7 +137,7 @@ M._state[_old_k] = True
 M._token_status[_old_k] = True
 M._pw_cache[_old_k] = "secret"
 M._heal[_old_k] = {"streak": 2, "next_retry": 0.0}
-M._apply_target_edit(_t_edit, {**_t_edit, "host": "10.0.0.11"}, icon=None)
+M._apply_target_edit(_t_edit, {**_t_edit, "host": "192.0.2.11"}, icon=None)
 check("editing target host stops old tunnel and purges old key caches",
       _old_proc.terminated is True
       and _old_k not in M._tunnel_procs
@@ -150,7 +150,7 @@ check("editing target host stops old tunnel and purges old key caches",
 # 仅修改 remote_port 或取消启用时同样停止旧隧道
 _p_rport = types.SimpleNamespace(pid=99998, terminated=False)
 _p_rport.terminate = lambda: setattr(_p_rport, "terminated", True)
-_t_rport = {"name": "VM2", "user": "u2", "host": "10.0.0.12", "port": 22,
+_t_rport = {"name": "VM2", "user": "u2", "host": "192.0.2.12", "port": 22,
             "key": "", "remote_port": 10100, "enabled": True}
 _k_rport = M.target_key(_t_rport)
 M._tunnel_procs[_k_rport] = _p_rport
@@ -179,7 +179,7 @@ class _FakeIcon:
         self.notified.append(msg)
 
 
-_t_heal = {"name": "HealVM", "user": "u", "host": "10.0.0.20", "port": 22,
+_t_heal = {"name": "HealVM", "user": "u", "host": "192.0.2.20", "port": 22,
            "key": "k.pem", "remote_port": 10100, "enabled": True}
 _k_heal = M.target_key(_t_heal)
 
@@ -289,7 +289,7 @@ finally:
 
 
 # ---------- 6. probe_target：超时判死、缺失保现态、JSON 解析 ----------
-_t_probe = {"name": "ProbeVM", "user": "u", "host": "10.0.0.30", "port": 22,
+_t_probe = {"name": "ProbeVM", "user": "u", "host": "192.0.2.30", "port": 22,
             "key": "k.pem", "remote_port": 10100, "enabled": True}
 _k_probe = M.target_key(_t_probe)
 _orig_run_hidden2 = M.run_hidden
@@ -456,7 +456,7 @@ _helper_pub = _fake_ssh / "id_ed25519_opencodex_helper.pub"
 _helper_key.write_text("PRIVATE-STUB\n", encoding="utf-8")
 _helper_pub.write_text("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITEST opencodex-helper\n", encoding="utf-8")
 
-_t_tok = {"name": "TokVM", "user": "u", "host": "10.0.0.40", "port": 22,
+_t_tok = {"name": "TokVM", "user": "u", "host": "192.0.2.40", "port": 22,
           "key": "", "remote_port": 10100, "enabled": True}
 _orig_home_fn = Path.home
 _orig_confirm_tok = M._confirm_generate_token
@@ -496,7 +496,7 @@ finally:
 
 
 # ---------- 10. kill_target_procs wait+kill 兜底、可唤醒 monitor_loop、空 targets 保活 ----------
-_t_kill = {"name": "KillVM", "user": "u", "host": "10.0.0.50", "port": 22,
+_t_kill = {"name": "KillVM", "user": "u", "host": "192.0.2.50", "port": 22,
            "key": "", "remote_port": 10100, "enabled": True}
 _k_kill = M.target_key(_t_kill)
 
@@ -526,18 +526,28 @@ check("kill_target_procs waits and escalates to kill() on TimeoutExpired",
       _sp_stub.terminated and _sp_stub.killed and _sp_stub.waits == 2,
       "term=%r kill=%r waits=%d" % (_sp_stub.terminated, _sp_stub.killed, _sp_stub.waits))
 
-# 可唤醒 monitor_loop：即使原间隔 600 秒，改间隔后 < 1 秒立即唤醒执行一轮探测
+# 可唤醒 monitor_loop（先探后等）：首轮立即可探，且改间隔后 < 1.5 秒立即唤醒执行下一轮
 _orig_step = M._monitor_step
 _orig_interval = M.CFG.get("probe_interval_sec", 600)
 try:
+    _first_ev = M.threading.Event()
     _woke_ev = M.threading.Event()
-    M._monitor_step = lambda _ic, _first: _woke_ev.set()
+    _step_cnt = {"n": 0}
+
+    def _count_step(_ic, _first):
+        _step_cnt["n"] += 1
+        if _step_cnt["n"] == 1:
+            _first_ev.set()
+        else:
+            _woke_ev.set()
+
+    M._monitor_step = _count_step
     M._monitor_stop.clear()
     M._monitor_wake.clear()
     M.CFG["probe_interval_sec"] = 600
     _mon_t = M.threading.Thread(target=M.monitor_loop, args=(None,), daemon=True)
     _mon_t.start()
-    M.time.sleep(0.05)
+    _first_ok = _first_ev.wait(timeout=1.5)
     _t0_wake = M.time.monotonic()
     M.save_config_set_probe(types.SimpleNamespace(notify=lambda *_a: None, update_menu=lambda: None), None, 20)
     _woke_ok = _woke_ev.wait(timeout=1.5)
@@ -545,9 +555,9 @@ try:
     M._monitor_stop.set()
     M._monitor_wake.set()
     _mon_t.join(timeout=1.5)
-    check("monitor_loop wakes promptly when probe interval changes",
-          _woke_ok and _dt_wake < 1.5 and not _mon_t.is_alive(),
-          "woke=%r dt=%.2fs" % (_woke_ok, _dt_wake))
+    check("monitor_loop probes first then wakes promptly when probe interval changes",
+          _first_ok and _woke_ok and _step_cnt["n"] >= 2 and _dt_wake < 1.5 and not _mon_t.is_alive(),
+          "first=%r woke=%r n=%d dt=%.2fs" % (_first_ok, _woke_ok, _step_cnt["n"], _dt_wake))
 finally:
     M._monitor_step = _orig_step
     M.CFG["probe_interval_sec"] = _orig_interval
@@ -579,7 +589,7 @@ finally:
     M._ask_password_dialog = _orig_pw_dlg
 
 # 同目标并发 start_target 由按 key 目标锁串行化，不遗留孤儿进程
-_t_race = {"name": "RaceVM", "user": "u", "host": "10.0.0.60", "port": 22,
+_t_race = {"name": "RaceVM", "user": "u", "host": "192.0.2.60", "port": 22,
            "key": "k.pem", "remote_port": 10100, "enabled": True}
 _k_race = M.target_key(_t_race)
 _orig_probe_r = M.probe_target

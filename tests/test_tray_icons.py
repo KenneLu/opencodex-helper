@@ -51,6 +51,58 @@ missing = [f"{s}/{z}.png" for s in have for z in STATE_SIZES
            if not (ASSET_DIR / s / f"{z}.png").is_file()]
 check("全套帧在位（%d 状态 × %d 档）" % (len(have), len(STATE_SIZES)), not missing, missing[:4])
 
+# 16px 原分辨率清晰度与右下角标像素断言（icons 2.2.0 2 参尺寸感知绘制器 + tunnel_badge_artist）
+from PIL import Image  # noqa: E402
+
+
+def _badge_yellow_pixels(path: Path) -> int:
+    im = Image.open(path).convert("RGBA")
+    return sum(
+        1 for y in range(9, 16) for x in range(9, 16)
+        for r, g, b, a in (im.getpixel((x, y)),)
+        if a > 200 and r > 180 and g > 140 and b < 90
+    )
+
+
+def _base_green_gray(path: Path) -> tuple[int, int]:
+    im = Image.open(path).convert("RGBA")
+    px = [im.getpixel((x, y)) for y in range(im.height) for x in range(im.width)]
+    green = sum(1 for r, g, b, a in px if a > 200 and g > r + 40 and g > b + 40)
+    gray = sum(1 for r, g, b, a in px if a > 200 and abs(r - g) < 25 and abs(g - b) < 25 and 60 < r < 180)
+    return green, gray
+
+
+check("16px ok_tunnel / down_tunnel 右下角亮黄角标清晰（>=10 像素），无隧道帧为 0",
+      _badge_yellow_pixels(ASSET_DIR / "ok_tunnel" / "16.png") >= 10
+      and _badge_yellow_pixels(ASSET_DIR / "down_tunnel" / "16.png") >= 10
+      and _badge_yellow_pixels(ASSET_DIR / "ok" / "16.png") == 0
+      and _badge_yellow_pixels(ASSET_DIR / "down" / "16.png") == 0,
+      repr({s: _badge_yellow_pixels(ASSET_DIR / s / "16.png") for s in sorted(STATES)}))
+_ok_gg = _base_green_gray(ASSET_DIR / "ok" / "16.png")
+_down_gg = _base_green_gray(ASSET_DIR / "down" / "16.png")
+check("16px ok 绿底 / down 灰底语义清晰可辨",
+      _ok_gg[0] >= 80 and _ok_gg[1] == 0 and _down_gg[1] >= 80 and _down_gg[0] == 0,
+      repr((_ok_gg, _down_gg)))
+
+import app_params as _AP  # noqa: E402
+
+
+def _img_yellow_br(im: Image.Image) -> int:
+    rgba = im.convert("RGBA")
+    x0, y0 = rgba.width // 2, rgba.height // 2
+    return sum(
+        1 for y in range(y0, rgba.height) for x in range(x0, rgba.width)
+        for r, g, b, a in (rgba.getpixel((x, y)),)
+        if a > 200 and r > 180 and g > 140 and b < 90
+    )
+
+
+_direct_tun = _AP._state_icon(64, (76, 175, 80, 255), tunnel=True)
+_direct_plain = _AP._state_icon(64, (76, 175, 80, 255), tunnel=False)
+check("_state_icon(..., tunnel=True) 返回带亮黄角标的新图（>0 像素，tunnel=False 为 0）",
+      _img_yellow_br(_direct_tun) > 0 and _img_yellow_br(_direct_plain) == 0,
+      repr((_img_yellow_br(_direct_tun), _img_yellow_br(_direct_plain))))
+
 dirs = tray_icons.init()
 check("init 解析到资产目录", any(d == ASSET_DIR for d in dirs), [str(d) for d in dirs])
 bad_load = [k for k in sorted(want) if tray_icons.get(k, 32).size != (32, 32)]

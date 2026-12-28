@@ -1,4 +1,4 @@
-# opencodex 助手（opencodex-helper）v1.2.13
+# opencodex 助手（opencodex-helper）v1.2.14
 
 [English](README.md) | **简体中文**
 
@@ -6,7 +6,7 @@ Windows 托盘工具：把**多台 SSH 目标的 127.0.0.1:10100** 转发到**�
 
 ## 核心能力
 
-- **多目标反向 SSH 隧道**：支持为多个启用目标周期性健康探测，密钥认证目标在确认断开后按指数退避自动重连；停止与退出仅终止本进程启动的自有隧道句柄，不影响外部手动启动的隧道。
+- **多目标反向 SSH 隧道**：主干基于系统 OpenSSH，支持多目标周期性探活、密钥目标确认断开后指数退避自愈、从 `~/.ssh/config` 一键发现并导入主机、按需打开隧道目标管理窗口；停止与退出严格遵守有界清理，仅终止本进程启动的自有隧道句柄，不影响外部手动启动的隧道。
 - **本机 opencodex 服务控制**：直接通过 `ocx` 启停或重启本机服务，轮询 `/healthz` 与 `/api/startup-health` 展示在线及重启安全状态，并可通过 `start_tunnels_with_service` 控制是否在服务就绪后自动拉起隧道。
 - **中英双语托盘界面**：全部菜单、通知、弹窗与状态行均由 `locales/zh.json` 与 `locales/en.json` 驱动，支持即时切换并持久化写入 `config.json`。
 - **受限环境韧性与单实例移交**：重复启动静默写入 `show.request` 后退出，由常驻实例弹气泡提醒；日志目录不可写时自动退化继续运行；受限终端下托盘创建失败会弹出可读指引并将详情写入 `%LOCALAPPDATA%\opencodex-helper\logs\crash\`。
@@ -25,9 +25,7 @@ Windows 托盘工具：把**多台 SSH 目标的 127.0.0.1:10100** 转发到**�
 | 下载并更新助手 | 弹窗展示下载进度（强制校验 SHA-256），完成后可立即更新或下次退出时应用 |
 | 打开 opencodex 面板 | 浏览器打开控制面板（也是双击托盘图标的默认动作） |
 | 启动 / 停止 / 重启 opencodex 服务 | 调用 `ocx start / stop / restart` 并通知执行结果 |
-| ssh 目标 ▸ | 每个目标一行 `☑/☐ 名称 主机 ●/○ 🔑/🚫/?`（点击切换启用），以及增删改目标、生成 SSH 令牌、重新扫描令牌 |
-| 启动全部 / 停止全部 ssh 隧道 | 批量启停全部已启用目标的隧道 |
-| 服务就绪后启动隧道 | 持久化开关（`start_tunnels_with_service`，默认开启），控制启动编排是否在服务就绪后自动起隧道 |
+| ssh 目标 ▸ | 统一隧道子菜单：顶部状态摘要、单目标连断、立即检测、全部连接 / 断开、启动时自动连接、**发现本机 SSH 主机…**（`~/.ssh/config` 一键导入）、扫描本机密钥、**管理隧道目标…**，以及底部专属「生成 / 部署密钥（密码推公钥）…」 |
 | 打开 opencodex 目录 / 打开助手日志目录 | 打开本机 opencodex 数据目录或 `%LOCALAPPDATA%\opencodex-helper\logs\` |
 | 开机自启 | 管理当前用户的 `HKCU\...\Run\opencodex-helper`，启动时自动修复失效路径 |
 | 状态刷新间隔 | 20 秒 / 1 分钟 / 5 分钟 / 10 分钟 / 30 分钟 / 1 小时，写入 `config.json` |
@@ -47,9 +45,9 @@ Windows 托盘工具：把**多台 SSH 目标的 127.0.0.1:10100** 转发到**�
 
 ## 认证方式
 
-- **SSH 密钥（推荐）**：优先使用目标配置的 `key` 路径或本机 `~/.ssh` 默认密钥；启动时自动扫描可用性。
-- **密码认证（无令牌时）**：使用内置 `bin/plink.exe`，通过参数列表直接调用（不经 shell 拼接）。密码仅在本次会话内存中缓存，绝不落盘，连接或部署失败时自动清除缓存。
-- **一键生成令牌**：调用 `ssh-keygen` 生成 ed25519 密钥并将公钥追加至目标主机的 `~/.ssh/authorized_keys`。
+- **OpenSSH 密钥认证（推荐）**：主干调用系统全路径 OpenSSH（`ssh.exe`），优先使用目标配置的 `key` 路径、本机 `~/.ssh` 默认密钥或 OpenSSH Agent；支持直接解析 `~/.ssh/config` 发现主机、并发测试免密连通性并一键导入。
+- **可选 `plink.exe` 扩展（密码兜底与一键推公钥）**：保留内置 `bin/plink.exe` 作为本工具专属扩展，仅用于尚未部署公钥目标的密码认证兜底与一键推送公钥，全部以参数列表直接调用（不经 shell 拼接）。密码仅在本次会话内存中缓存，绝不落盘，连接或部署失败时自动清除缓存。
+- **一键部署密钥**：调用 `ssh-keygen` 生成或复用 ed25519 密钥，并将公钥追加至目标主机的 `~/.ssh/authorized_keys`。
 
 ## 配置（`config.json`）
 
@@ -60,8 +58,8 @@ Windows 托盘工具：把**多台 SSH 目标的 127.0.0.1:10100** 转发到**�
   "targets": [
     {
       "name": "Ubuntu24.04",
-      "user": "xzy_admin",
-      "host": "192.168.190.128",
+      "user": "ubuntu",
+      "host": "192.0.2.10",
       "port": 22,
       "key": "",
       "remote_port": 10100,
@@ -88,7 +86,7 @@ Windows 托盘工具：把**多台 SSH 目标的 127.0.0.1:10100** 转发到**�
 
 ## 打包与开发
 
-- 源码结构：`src/main.py`、`src/app_params.py`（工具参数卡）、`src/template/`（指向 `my-diy-tool-template` 的 git submodule）、`locales/`、`bin/plink.exe`、`build.bat` 与 `.github/workflows/`。
+- 源码结构：`src/main.py`、`src/tunnel_manager.py`、`src/app_params.py`（工具参数卡）、`src/template/`（指向 `my-diy-tool-template` 的 git submodule）、`locales/`、`bin/plink.exe`、`build.bat` 与 `.github/workflows/`。
 - 本机构建：运行 `build.bat nopause`，依次执行编译校验、双语词表校验、`--lang-audit`、全部单元测试（`tests/test_*.py`）、本地更新链验收、PyInstaller 打包与冻结冒烟检查，产物输出至 `release\opencodex-helper-<版本>\`。
 - 正式发布：推送 `v<semver>` 标签触发 `.github/workflows/release.yml` 构建并发布 `.zip` 与 `.zip.sha256`。
 - 运行日志：`%LOCALAPPDATA%\opencodex-helper\logs\opencodex-helper.log`（滚动 1 MB × 3）。

@@ -32,11 +32,12 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 import pystray
 from PIL import Image, ImageDraw
 
-from template import autostart, config_kit, i18n, log_kit, paths, temp_kit, tray_icons, tray_kit, update_helper, update_ui   # noqa: E402
+from template import autostart, config_kit, i18n, log_kit, paths, temp_kit, tray_icons, tray_kit, tunnel_ui, update_helper, update_ui   # noqa: E402
 from template.service_link import service_link   # noqa: E402  ：服务编排（boot ensure）
 from template.tunnel_kit import tunnel_kit   # noqa: E402  ：参数正本 + 自愈语义
 from template.appconfig import APP_ID   # noqa: E402
 from template.paths import APP_DIR, CONFIG_PATH, LOG_DIR, UPDATE_DIR, USER_DATA_DIR   # noqa: E402
+from tunnel_manager import OcxTunnelManager, build_key_tunnel_cmd, build_ssh_args, healthz_ok   # noqa: E402
 
 # 程序本体目录**不在本文件派生**：唯一出处是模板件 paths 的 APP_DIR（打包后 = exe 所在
 # 目录，开发态 = 仓库根）。这里曾另有一份同名派生量（开发态 = src），与 paths 分叉，
@@ -60,7 +61,7 @@ def _resource_path(name):
 PLINK_PATH = _resource_path("bin/plink.exe")
 
 APP_NAME = "opencodex 助手"
-VERSION = "1.2.13"
+VERSION = "1.2.14"
 
 DEFAULT_CONFIG = {
     "targets": [],
@@ -140,7 +141,7 @@ def load_config():
     merged.pop("remote_port", None)
     if "targets" not in cfg and not merged.get("targets"):
         merged["targets"] = [{
-            "name": "Ubuntu24.04", "user": "xzy_admin", "host": "192.168.190.128",
+            "name": "Ubuntu24.04", "user": "ubuntu", "host": "192.0.2.10",
             "port": 22, "key": "", "remote_port": merged.get("local_port", 10100), "enabled": True,
         }]
     elif not isinstance(merged.get("targets"), list):
@@ -197,29 +198,16 @@ def conn_str(t):
     return f"{t['user']}@{t['host']}" if t.get("user") else t["host"]
 
 def ssh_args(t, extra=None):
-    a = ["ssh", "-o", "BatchMode=yes", "-o", f"ConnectTimeout={CFG['ssh_connect_timeout_sec']}",
-         "-o", "StrictHostKeyChecking=accept-new", "-p", str(t.get("port", 22))]
-    if t.get("key"):
-        a += ["-i", str(Path(t["key"]).expanduser())]
-    if extra:
-        a += extra
-    return a
+    return build_ssh_args(t, extra, connect_timeout=CFG["ssh_connect_timeout_sec"])
 
 
 def _key_tunnel_cmd(t):
-    """密钥型隧道长连接命令行：认证段（本工具）+ 参数段与 -R 段（tunnel_kit 正本）。
-
-    keepalive 三参 + ExitOnForwardFailure 自模板 DEFAULTS（appconfig 可调的锚点在
-    tunnel_kit；本工具暂用默认值，后续需要再进 config）。
-    """
-    auth = ["-o", "BatchMode=yes", "-o", f"ConnectTimeout={CFG['ssh_connect_timeout_sec']}",
-            "-o", "StrictHostKeyChecking=accept-new"]
-    if t.get("key"):
-        auth += ["-i", str(Path(t["key"]).expanduser())]
-    target = {"host": conn_str(t), "port": t.get("port", 22),
-              "remote_port": t.get("remote_port", 10100),
-              "local_host": "127.0.0.1", "local_port": CFG["local_port"]}
-    return ["ssh"] + auth + tunnel_kit.build_reverse_args(target, remote_bind="127.0.0.1")
+    """密钥型隧道长连接命令行：走全路径系统 OpenSSH + tunnel_kit 参数正本。"""
+    return build_key_tunnel_cmd(
+        t,
+        local_port=CFG["local_port"],
+        connect_timeout=CFG["ssh_connect_timeout_sec"],
+    )
 
 def plink_args(t, pw, remote_cmd=None):
     a = [str(PLINK_PATH), "-batch", "-pw", pw, "-P", str(t.get("port", 22))]
@@ -314,13 +302,7 @@ def enabled_count():
 # ---------------- 探测 / 令牌扫描 ----------------
 def _healthz_ok(stdout):
     """解析远端 /healthz JSON 响应，确认服务标识为 opencodex。"""
-    if not stdout:
-        return False
-    try:
-        data = json.loads(stdout.strip())
-    except (ValueError, TypeError):
-        return False
-    return isinstance(data, dict) and data.get("service") == "opencodex"
+    return healthz_ok(stdout)
 
 
 def probe_target(t):
@@ -400,7 +382,9 @@ def scan_all_tokens():
 
 def initial_probe_all():
     for t in enabled_targets():
-        _state[target_key(t)] = probe_target(t)
+        ok = probe_target(t)
+        _state[target_key(t)] = ok
+        _sync_tm_state(t, ok)
 
 # ---------------- 隧道启停 ----------------
 def kill_target_procs(t):
@@ -491,6 +475,7 @@ def start_target(t):
             _pw_cache.pop(key, None)
         with _lock:
             _state[key] = ok
+        _sync_tm_state(t, ok)
         _log(f"start target {t['name']}: ok={ok}")
         return ok, i18n.t("tgt_connected", t["name"]) if ok else i18n.t("tgt_not_ready", t["name"])
 
@@ -501,6 +486,7 @@ def stop_target(t):
             kill_target_procs(t)
             with _lock:
                 _state[key] = False
+            _sync_tm_state(t, False)
             _log(f"stop target {t['name']}: not running")
             return False, i18n.t("tgt_not_running_skip", t["name"])
         kill_target_procs(t)
@@ -508,14 +494,49 @@ def stop_target(t):
         ok = probe_target(t)
         with _lock:
             _state[key] = ok
+        _sync_tm_state(t, ok)
         _log(f"stop target {t['name']}: stopped={not ok}")
         return not ok, i18n.t("tgt_stopped", t["name"]) if not ok else i18n.t("tgt_stop_failed", t["name"])
 
 # ---------------- Tk 对话框 ----------------
+def _apply_window_icon(win):
+    try:
+        ico = _resource_path(f"{APP_ID}.ico")
+        if ico.is_file():
+            win.iconbitmap(default=str(ico))
+            return
+        png = _resource_path("resources/icons/default/48.png")
+        if png.is_file():
+            photo = tk.PhotoImage(master=win, file=str(png))
+            win._ocx_icon_ref = photo
+            win.iconphoto(False, photo)
+    except Exception:
+        pass
+
+
+def _wait_dialog(win):
+    if isinstance(win, tk.Toplevel):
+        win.wait_window()
+    else:
+        win.mainloop()
+
+
 def _tk_root(title):
+    host = _ui_root
+    if host is not None:
+        try:
+            if host.winfo_exists():
+                win = tk.Toplevel(host)
+                win.title(title)
+                win.attributes("-topmost", True)
+                _apply_window_icon(win)
+                return win
+        except tk.TclError:
+            pass
     root = tk.Tk()
     root.title(title)
     root.attributes("-topmost", True)
+    _apply_window_icon(root)
     return root
 
 def _ask_password_dialog(t):
@@ -523,7 +544,7 @@ def _ask_password_dialog(t):
     root.geometry("360x140")
     ttk.Label(root, text=i18n.t("dlg_password_target", t["name"], conn_str(t))).pack(padx=12, pady=(14, 4), anchor="w")
     ttk.Label(root, text=i18n.t("dlg_password_prompt")).pack(padx=12, pady=4, anchor="w")
-    var = tk.StringVar()
+    var = tk.StringVar(master=root)
     e = ttk.Entry(root, textvariable=var, show="*", width=40)
     e.pack(padx=12, pady=4)
     result = {}
@@ -538,7 +559,7 @@ def _ask_password_dialog(t):
     ttk.Button(frm, text=i18n.t("dlg_cancel"), command=on_cancel).pack(side="left", padx=8)
     root.bind("<Return>", lambda _e: on_ok())
     e.focus_set()
-    root.mainloop()
+    _wait_dialog(root)
     return result.get("pw")
 
 
@@ -564,8 +585,8 @@ def dialog_edit_target(t=None):
     root.geometry("420x330")
     fields = [
         (i18n.t("field_name"), "name", "Ubuntu24.04"),
-        (i18n.t("field_user"), "user", "xzy_admin"),
-        (i18n.t("field_host"), "host", "192.168.190.128"),
+        (i18n.t("field_user"), "user", "ubuntu"),
+        (i18n.t("field_host"), "host", "192.0.2.10"),
         (i18n.t("field_ssh_port"), "port", "22"),
         (i18n.t("field_remote_port"), "remote_port", str(CFG.get("local_port", 10100))),
     ]
@@ -575,14 +596,14 @@ def dialog_edit_target(t=None):
     frm.pack(fill="both", expand=True)
     for i, (label, key, _d) in enumerate(fields):
         ttk.Label(frm, text=label).grid(row=i, column=0, sticky="w", pady=3)
-        vars_[key] = tk.StringVar(value=init.get(key, ""))
+        vars_[key] = tk.StringVar(master=root, value=init.get(key, ""))
         ttk.Entry(frm, textvariable=vars_[key], width=34).grid(row=i, column=1, pady=3)
     ttk.Label(frm, text=i18n.t("dlg_key_label")).grid(row=len(fields), column=0, sticky="w", pady=3)
-    vars_["key"] = tk.StringVar(value=str(t.get("key", "")) if is_edit else "")
+    vars_["key"] = tk.StringVar(master=root, value=str(t.get("key", "")) if is_edit else "")
     key_row = len(fields)
     ttk.Entry(frm, textvariable=vars_["key"], width=26).grid(row=key_row, column=1, sticky="w", pady=3)
     def browse_key():
-        p = filedialog.askopenfilename(title=i18n.t("dlg_choose_key_title"), initialdir=str(Path.home() / ".ssh"))
+        p = filedialog.askopenfilename(title=i18n.t("dlg_choose_key_title"), initialdir=str(Path.home() / ".ssh"), parent=root)
         if p:
             vars_["key"].set(p)
     ttk.Button(frm, text=i18n.t("dlg_browse"), command=browse_key).grid(row=key_row, column=1, sticky="e", pady=3)
@@ -591,7 +612,7 @@ def dialog_edit_target(t=None):
     if keys:
         ttk.Label(frm, text=i18n.t("dlg_local_keys", " / ".join(Path(k).name for k in keys)),
                   foreground="#666").grid(row=key_row + 1, column=0, columnspan=2, sticky="w", pady=2)
-    vars_["enabled"] = tk.BooleanVar(value=t.get("enabled", True) if is_edit else True)
+    vars_["enabled"] = tk.BooleanVar(master=root, value=t.get("enabled", True) if is_edit else True)
     ttk.Checkbutton(frm, text=i18n.t("dlg_enable_target"), variable=vars_["enabled"]).grid(
         row=key_row + 2, column=0, columnspan=2, sticky="w", pady=4)
     result = {}
@@ -616,7 +637,7 @@ def dialog_edit_target(t=None):
     btns.pack(pady=8)
     ttk.Button(btns, text=i18n.t("dlg_ok"), command=on_ok).pack(side="left", padx=8)
     ttk.Button(btns, text=i18n.t("dlg_cancel"), command=on_cancel).pack(side="left", padx=8)
-    root.mainloop()
+    _wait_dialog(root)
     return result or None
 
 def pick_target(title):
@@ -645,16 +666,14 @@ def pick_target(title):
     btns.pack(pady=8)
     ttk.Button(btns, text=i18n.t("dlg_ok"), command=on_ok).pack(side="left", padx=8)
     ttk.Button(btns, text=i18n.t("dlg_cancel"), command=on_cancel).pack(side="left", padx=8)
-    root.mainloop()
+    _wait_dialog(root)
     return sel.get("t")
 
 def scan_local_keys():
-    keys = []
-    ssh_dir = Path.home() / ".ssh"
-    if ssh_dir.exists():
-        for name in ("id_ed25519", "id_rsa", "id_ecdsa", "id_ed25519_opencodex_helper"):
-            if (ssh_dir / name).exists():
-                keys.append(str(ssh_dir / name))
+    keys = list(tunnel_kit.scan_local_keys())
+    helper_key = Path.home() / ".ssh" / "id_ed25519_opencodex_helper"
+    if helper_key.is_file() and str(helper_key) not in keys:
+        keys.append(str(helper_key))
     return keys
 
 # ---------------- 生成 / 部署令牌 ----------------
@@ -773,6 +792,7 @@ def on_add_target(icon, item):
         if d:
             CFG["targets"].append(d)
             save_config()
+            _sync_tm_targets()
             _log(f"add target: {d['name']} {d['host']}")
             threading.Thread(target=lambda: scan_and_refresh(icon, [d]), daemon=True).start()
             try:
@@ -803,6 +823,7 @@ def _apply_target_edit(t, updated, icon=None):
         with _lock:
             _state[new_key] = False
     save_config()
+    _sync_tm_targets()
     _log(f"edit target: {t['name']} {t['host']}")
     if icon is not None:
         if key_changed or t.get("key", "") != old_priv_key:
@@ -837,6 +858,7 @@ def on_delete_target(icon, item):
         kill_target_procs(t)
         CFG["targets"] = [x for x in CFG["targets"] if x is not t]
         save_config()
+        _sync_tm_targets()
         _log(f"delete target: {t['name']}")
         refresh_icon(icon)
     threading.Thread(target=_run, daemon=True).start()
@@ -897,17 +919,18 @@ def on_toggle_autostart(icon, item):
     refresh_icon(icon)
 
 def on_toggle_tunnels_on_start(icon, item):
-    """☑服务就绪后启动隧道（蓝本第 5 段）：boot 编排的开关化，默认 True=原行为。"""
-    CFG["start_tunnels_with_service"] = not bool(CFG.get("start_tunnels_with_service", True))
-    save_config()
-    _log(f"start_tunnels_with_service -> {CFG['start_tunnels_with_service']}")
-    refresh_icon(icon)
+    """☑服务就绪后启动隧道：boot 编排的开关化，默认 True=原行为。"""
+    _set_auto_connect_from_ui(not bool(CFG.get("start_tunnels_with_service", True)))
+    if icon is not None:
+        refresh_icon(icon)
 
 def on_toggle_language(icon, item):
     """中英切换：改语言 → 持久化 → 走统一签名重画。"""
     new_lang = "en" if i18n.current_lang() == "zh" else "zh"
     i18n.init(new_lang)
     CFG["language"] = new_lang
+    if "TUNNEL_MANAGER" in globals():
+        TUNNEL_MANAGER.set_lang(new_lang)
     save_config()
     _log(f"language switched: {new_lang}")
     try:
@@ -948,6 +971,7 @@ def _decide_quit():
                 return tray_kit.confirm_quit_dialog(
                     i18n.t("app_name"), i18n.t("quit_checkbox"),
                     bool(CFG.get("quit_stop_tunnels", False)),
+                    parent=_ui_root,
                     on_change=_persist_quit_stop,
                     body_text=i18n.t("quit_native_text"),
                     confirm_text=i18n.t("quit_confirm_yes"),
@@ -958,10 +982,13 @@ def _decide_quit():
             try:
                 import tkinter as _tk
                 from tkinter import messagebox as _mb
-                _root = _tk.Tk()
-                _root.withdraw()
-                _go = bool(_mb.askyesno(i18n.t("app_name"), i18n.t("quit_native_text")))
-                _root.destroy()
+                if _ui_root is not None:
+                    _go = bool(_mb.askyesno(i18n.t("app_name"), i18n.t("quit_native_text"), parent=_ui_root))
+                else:
+                    _root = _tk.Tk()
+                    _root.withdraw()
+                    _go = bool(_mb.askyesno(i18n.t("app_name"), i18n.t("quit_native_text")))
+                    _root.destroy()
                 return {"go": _go, "stop_service": bool(CFG.get("quit_stop_tunnels", False))}
             except Exception as exc2:
                 _log(f"native confirm failed ({type(exc2).__name__}: {exc2})")
@@ -1054,9 +1081,19 @@ def _menu_signature():
             for t in CFG["targets"]
         )
         ocx_items = tuple(sorted(_ocx_state.items()))
+    tm_part = (
+        tunnel_ui.menu_signature_part(
+            TUNNEL_MANAGER,
+            auto_connect=bool(CFG.get("start_tunnels_with_service", True)),
+            probe_interval=int(CFG.get("probe_interval_sec", 600)),
+        )
+        if "TUNNEL_MANAGER" in globals()
+        else ()
+    )
     return (
         i18n.current_lang(),
         tunnels,
+        tm_part,
         ocx_items,
         LATEST_VERSION is not None,
         autostart.is_autostart_enabled(),
@@ -1102,38 +1139,81 @@ def menu_refresh_loop():
             _log(f"menu refresh failed: {exc}")
 
 
-# ---- / 落地·入口骨架：UI 队列封送 -------------------------------------------------
-# tkinter 不是线程安全的，而本工具的对话框是在 threading.Thread 里弹的（为了不让托盘
-# 在等用户操作时失去响应）。此前那等于**在工作线程里建/毁一个 Tk 解释器**——换一个
-# CPython/_tkinter 构建就可能崩，任何跨线程共享都会踩解释器状态。
-# 改成：**所有 Tk 工作都投给同一个常驻线程**，工作线程投完等结果回来。
-# 跨线程传递的只有「队列里的一个可调用对象」，Tk 对象从不离开它自己的线程。
+# ---- 落地·入口骨架：常驻隐藏 Tk 根 + 25ms 队列泵 ----------------------------------
+# 所有 Tk 窗口与回调统一在唯一 `ocx-ui` 线程运行；常驻隐藏 tk.Tk() 以 25ms `after`
+# 排空队列，既保持 `ui_post(fn)` 同步返回值语义，又新增非阻塞 `ui_post_async(fn)` 供
+# tunnel_ui 后台探测/连断回调使用，彻底消除弹窗内并发异步更新死锁。
 ui_q = queue.Queue()
 _UI_THREAD_NAME = "ocx-ui"
 _ui_start_lock = threading.Lock()
 _ui_thread = None
+_ui_root = None
+_ui_ready = threading.Event()
+_ui_init_error = ""
+_tunnel_mgr_win = {"win": None, "tab": None, "lang": None}
 
 
 def ui_thread_loop():
-    """唯一的 Tk 线程：顺序执行投进来的 UI 工作（daemon，进程退出即结束）。"""
-    while True:
-        ui_q.get()()
+    """唯一的 Tk 线程：常驻隐藏 tk.Tk() + 25ms after 队列泵（Tcl 不可用时退化为阻塞消费）。"""
+    global _ui_root, _ui_init_error
+    try:
+        root = tk.Tk()
+        root.withdraw()
+        _ui_root = root
+        _ui_init_error = ""
+    except Exception as exc:  # noqa: BLE001 - 无桌面/缺 init.tcl 时退化为纯队列消费
+        _ui_root = None
+        _ui_init_error = f"{type(exc).__name__}: {exc}"
+        _ui_ready.set()
+        while True:
+            ui_q.get()()
+        return
+
+    def _pump():
+        while True:
+            try:
+                job = ui_q.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                job()
+            except Exception as exc:  # noqa: BLE001 - 单次 UI 回调异常不得中断泵循环
+                _log(f"ui pump job failed: {type(exc).__name__}: {exc}")
+        try:
+            root.after(25, _pump)
+        except tk.TclError:
+            pass
+
+    _ui_ready.set()
+    root.after(25, _pump)
+    root.mainloop()
+
+
+def _ensure_ui_thread():
+    global _ui_thread
+    with _ui_start_lock:
+        if _ui_thread is None or not _ui_thread.is_alive():
+            _ui_ready.clear()
+            _ui_thread = threading.Thread(target=ui_thread_loop, name=_UI_THREAD_NAME,
+                                          daemon=True)
+            _ui_thread.start()
+    _ui_ready.wait(timeout=10.0)
+
+
+def ui_post_async(fn):
+    """非阻塞投递 UI 工作到唯一 Tk 线程（供 tunnel_ui 后台回调使用，杜绝阻塞死锁）。"""
+    _ensure_ui_thread()
+    ui_q.put(fn)
 
 
 def ui_post(fn):
     """把 UI 工作封送到唯一的 Tk 线程执行，阻塞取回结果（落地·入口骨架）。
 
-    线程**按需启动**：不经过 main() 的路径（测试、诊断）若只 put 不执行会永久卡在
-    done.wait()。已在 Tk 线程上时直接跑，避免自己投的活自己等。
+    线程按需懒启动；已在 Tk 线程上时直接跑，避免自己投的活自己等。
     """
-    global _ui_thread
     if threading.current_thread().name == _UI_THREAD_NAME:
         return fn()
-    with _ui_start_lock:
-        if _ui_thread is None or not _ui_thread.is_alive():
-            _ui_thread = threading.Thread(target=ui_thread_loop, name=_UI_THREAD_NAME,
-                                          daemon=True)
-            _ui_thread.start()
+    _ensure_ui_thread()
 
     box, done = {}, threading.Event()
 
@@ -1152,6 +1232,245 @@ def ui_post(fn):
     return box.get("result")
 
 
+def _notify_tray(msg):
+    icon = _TRAY_ICON
+    if icon is not None:
+        try:
+            icon.notify(str(msg), i18n.t("app_name"))
+        except Exception:
+            pass
+
+
+def _sync_tm_state(t, online, error=""):
+    if "TUNNEL_MANAGER" in globals():
+        TUNNEL_MANAGER.sync_target_state(t, bool(online), error=error, emit=False)
+
+
+def _sync_tm_targets():
+    if "TUNNEL_MANAGER" in globals():
+        TUNNEL_MANAGER.sync_targets(CFG["targets"])
+        TUNNEL_MANAGER.seed_wanted(bool(CFG.get("start_tunnels_with_service", True)))
+
+
+def _refresh_tunnel_mgr_status():
+    tab = _tunnel_mgr_win.get("tab")
+    win = _tunnel_mgr_win.get("win")
+    if tab is None or win is None:
+        return
+    try:
+        if win.winfo_exists():
+            tab.refresh_status_only()
+    except tk.TclError:
+        pass
+
+
+def _on_tunnel_manager_change(_summary):
+    if _tunnel_mgr_win.get("tab") is not None:
+        try:
+            ui_post_async(_refresh_tunnel_mgr_status)
+        except Exception:
+            pass
+    if _TRAY_ICON is not None:
+        refresh_icon(_TRAY_ICON)
+
+
+def _save_targets_from_ui(new_targets):
+    """保存来自 tunnel_ui 的目标列表，停止已删除或停用目标的 OWNED 句柄并同步刷新。"""
+    old_by_key = {target_key(t): dict(t) for t in CFG["targets"]}
+    normalized = []
+    for item in new_targets or []:
+        if not isinstance(item, dict):
+            continue
+        entry = dict(item)
+        entry.setdefault("name", entry.get("host", "?"))
+        entry.setdefault("user", "")
+        entry.setdefault("host", "")
+        entry.setdefault("port", 22)
+        entry.setdefault("key", "")
+        entry.setdefault("remote_port", CFG.get("local_port", 10100))
+        entry.setdefault("enabled", True)
+        normalized.append(entry)
+    new_by_key = {target_key(t): t for t in normalized}
+    for old_k, old_t in old_by_key.items():
+        new_t = new_by_key.get(old_k)
+        removed = new_t is None
+        rport_changed = (not removed) and new_t.get("remote_port") != old_t.get("remote_port")
+        disabled_now = (not removed) and old_t.get("enabled", True) and not new_t.get("enabled", True)
+        if removed or rport_changed or disabled_now:
+            kill_target_procs(old_t)
+        if removed:
+            with _lock:
+                _state.pop(old_k, None)
+                _token_status.pop(old_k, None)
+                _pw_cache.pop(old_k, None)
+                _heal.pop(old_k, None)
+        elif rport_changed or disabled_now:
+            with _lock:
+                _state[old_k] = False
+    CFG["targets"] = normalized
+    save_config()
+    _sync_tm_targets()
+    if "TUNNEL_MANAGER" in globals():
+        TUNNEL_MANAGER.wake()
+    if _TRAY_ICON is not None:
+        refresh_icon(_TRAY_ICON)
+
+
+def _set_auto_connect_from_ui(enabled):
+    CFG["start_tunnels_with_service"] = bool(enabled)
+    save_config()
+    _log(f"start_tunnels_with_service -> {CFG['start_tunnels_with_service']}")
+    if "TUNNEL_MANAGER" in globals():
+        TUNNEL_MANAGER.seed_wanted(CFG["start_tunnels_with_service"])
+        TUNNEL_MANAGER.wake()
+    if _TRAY_ICON is not None:
+        refresh_icon(_TRAY_ICON)
+
+
+def _set_probe_interval_from_ui(seconds):
+    CFG["probe_interval_sec"] = max(1, int(seconds))
+    save_config()
+    _monitor_wake.set()
+    if _TRAY_ICON is not None:
+        refresh_icon(_TRAY_ICON)
+
+
+def _open_discover_hosts_dialog():
+    """在唯一 Tk 线程弹出 OpenSSH 主机发现与一键导入弹窗。"""
+    host = _ui_root
+    if host is None:
+        return
+    default_rp = int(CFG.get("local_port", 10100) or 10100)
+    TUNNEL_MANAGER.set_lang(i18n.current_lang())
+    outcome = tunnel_ui.run_discover_hosts_dialog(
+        host,
+        tunnel_manager=TUNNEL_MANAGER,
+        existing_targets=CFG["targets"],
+        default_remote_port=default_rp,
+        on_ui_post=ui_post_async,
+        on_apply_icon=_apply_window_icon,
+        lang=i18n.current_lang(),
+    )
+    if not outcome:
+        return
+    selected = outcome.get("imported") or []
+    connect_now = bool(outcome.get("connect_now", True))
+    merged, added = tunnel_ui.merge_discovered_targets(
+        CFG["targets"],
+        selected,
+        default_remote_port=default_rp,
+    )
+    if not added:
+        return
+    _save_targets_from_ui(merged)
+    tab = _tunnel_mgr_win.get("tab")
+    win = _tunnel_mgr_win.get("win")
+    if tab is not None and win is not None:
+        try:
+            if win.winfo_exists():
+                tab.refresh()
+        except tk.TclError:
+            pass
+    if connect_now:
+        _notify_tray(i18n.t("notify_hosts_imported_connecting", len(added)))
+
+        def _connect_added():
+            for entry in added:
+                _token_status[target_key(entry)] = scan_target_token(entry)
+                ok, msg = start_target(entry)
+                _log(f"discover connect {entry.get('name')}: ok={ok} ({msg})")
+            _refresh_on_ui = lambda: _refresh_tunnel_mgr_status()
+            ui_post_async(_refresh_on_ui)
+            if _TRAY_ICON is not None:
+                refresh_icon(_TRAY_ICON)
+
+        threading.Thread(target=_connect_added, name="ocx-discover-connect", daemon=True).start()
+    else:
+        _notify_tray(i18n.t("notify_hosts_imported", len(added)))
+        TUNNEL_MANAGER.wake()
+
+
+def _open_tunnel_manager_window():
+    """在唯一 Tk 线程打开单实例隧道目标管理窗（嵌入 tunnel_ui.TunnelTabFrame）。"""
+    host = _ui_root
+    if host is None:
+        return
+    cur_lang = i18n.current_lang()
+    existing = _tunnel_mgr_win.get("win")
+    if existing is not None:
+        try:
+            if existing.winfo_exists():
+                if _tunnel_mgr_win.get("lang") == cur_lang:
+                    existing.deiconify()
+                    existing.lift()
+                    existing.focus_force()
+                    _refresh_tunnel_mgr_status()
+                    return
+                existing.destroy()
+        except tk.TclError:
+            pass
+        _tunnel_mgr_win["win"] = None
+        _tunnel_mgr_win["tab"] = None
+
+    TUNNEL_MANAGER.set_lang(cur_lang)
+    TUNNEL_MANAGER.sync_targets(CFG["targets"])
+    win = tk.Toplevel(host)
+    win.withdraw()
+    win.title(f'{i18n.t("app_name")} · {i18n.t("dlg_manage_tunnels_title")}')
+    win.geometry("820x560")
+    win.minsize(720, 480)
+    _apply_window_icon(win)
+
+    tab = tunnel_ui.TunnelTabFrame(
+        win,
+        tunnel_manager=TUNNEL_MANAGER,
+        get_targets=lambda: CFG["targets"],
+        on_save_targets=_save_targets_from_ui,
+        get_auto_connect=lambda: bool(CFG.get("start_tunnels_with_service", True)),
+        on_set_auto_connect=_set_auto_connect_from_ui,
+        get_probe_interval=lambda: int(CFG.get("probe_interval_sec", 600)),
+        on_set_probe_interval=_set_probe_interval_from_ui,
+        default_remote_port=int(CFG.get("local_port", 10100) or 10100),
+        on_ui_post=ui_post_async,
+        on_apply_icon=_apply_window_icon,
+        lang=cur_lang,
+        interval_choices=tuple(sec for sec, _key in PROBE_CHOICES),
+        stop_adopted=False,
+    )
+    tab.pack(fill="both", expand=True)
+
+    _tunnel_mgr_win["win"] = win
+    _tunnel_mgr_win["tab"] = tab
+    _tunnel_mgr_win["lang"] = cur_lang
+
+    def _cleanup(event):
+        if event.widget is not win:
+            return
+        if _tunnel_mgr_win.get("win") is win:
+            _tunnel_mgr_win["win"] = None
+            _tunnel_mgr_win["tab"] = None
+            _tunnel_mgr_win["lang"] = None
+        try:
+            win._ocx_icon_ref = None
+        except Exception:
+            pass
+        for attr, val in list(vars(tab).items()):
+            if isinstance(val, (tk.Variable, tk.Image)) or callable(val):
+                try:
+                    setattr(tab, attr, None)
+                except Exception:
+                    pass
+
+    win.bind("<Destroy>", _cleanup, add="+")
+    win.update_idletasks()
+    sx = max(0, (win.winfo_screenwidth() - win.winfo_width()) // 2)
+    sy = max(0, (win.winfo_screenheight() - win.winfo_height()) // 3)
+    win.geometry(f"+{sx}+{sy}")
+    win.deiconify()
+    win.lift()
+    win.focus_force()
+
+
 def notify_status_change(icon, name, ok):
     msg = i18n.t("tunnel_connected", name) if ok else i18n.t("tunnel_disconnected", name)
     try:
@@ -1159,7 +1478,7 @@ def notify_status_change(icon, name, ok):
     except Exception:
         pass
 
-def _monitor_step(icon, first):
+def _monitor_step(icon, first, *, auto_heal=True):
     """执行一轮启用目标健康探测与自愈状态收敛。"""
     for t in enabled_targets():
         key = target_key(t)
@@ -1171,11 +1490,12 @@ def _monitor_step(icon, first):
             if h:
                 h["streak"] = 0
                 h["backoff"] = tunnel_kit.DEFAULTS["backoff_start_s"]
-        else:
+        elif auto_heal:
             if ensure_target_healed(t):
                 ok = True
         with _lock:
             _state[key] = ok
+        _sync_tm_state(t, ok)
         if not first and ok != prev:
             notify_status_change(icon, t["name"], ok)
     refresh_icon(icon)
@@ -1186,17 +1506,35 @@ _monitor_stop = threading.Event()
 
 
 def monitor_loop(icon):
-    """可唤醒监控循环：修改刷新间隔后经 _monitor_wake 立即生效，无需等待旧间隔结束。"""
+    """可唤醒监控循环（先探后等）：修改刷新间隔或导入目标后经 _monitor_wake 立即生效。"""
     first = True
     while not _monitor_stop.is_set():
+        _monitor_step(icon, first)
+        first = False
         interval = max(1, int(CFG.get("probe_interval_sec", 600)))
         woke = _monitor_wake.wait(timeout=interval)
         if _monitor_stop.is_set():
             break
         if woke:
             _monitor_wake.clear()
-        _monitor_step(icon, first)
-        first = False
+
+
+TUNNEL_MANAGER = OcxTunnelManager(
+    local_port_getter=lambda: int(CFG.get("local_port", 10100) or 10100),
+    remote_probe_fn=lambda t, _lp: bool(probe_target(t)),
+    state_getter=lambda t: bool(_state.get(target_key(t), False)),
+    token_status_getter=lambda t: _token_status.get(target_key(t)),
+    connect_fn=lambda t: start_target(t),
+    disconnect_fn=lambda t: stop_target(t),
+    probe_once_fn=lambda auto_heal: _monitor_step(_TRAY_ICON, first=False, auto_heal=auto_heal),
+    rescan_tokens_fn=lambda: scan_all_tokens(),
+    wake_fn=lambda: _monitor_wake.set(),
+    on_change=_on_tunnel_manager_change,
+    lang=i18n.current_lang(),
+    log=_log,
+)
+TUNNEL_MANAGER.sync_targets(CFG["targets"])
+TUNNEL_MANAGER.seed_wanted(bool(CFG.get("start_tunnels_with_service", True)))
 
 def save_config_set_probe(icon, item, seconds):
     CFG["probe_interval_sec"] = seconds
@@ -1219,19 +1557,25 @@ def build_probe_menu():
     ])
 
 def build_targets_menu():
-    items = []
-    for t in CFG["targets"]:
-        items.append(pystray.MenuItem(
-            lambda item, tt=t: target_line(tt),
-            make_toggle_action(t),
-            checked=lambda item, tt=t: tt.get("enabled", True),
-        ))
+    lang = i18n.current_lang()
+    TUNNEL_MANAGER.set_lang(lang)
+    TUNNEL_MANAGER.sync_targets_quiet(CFG["targets"])
+    items = tunnel_ui.build_tunnel_menu_items(
+        pystray_mod=pystray,
+        tunnel_manager=TUNNEL_MANAGER,
+        get_targets=lambda: CFG["targets"],
+        get_auto_connect=lambda: bool(CFG.get("start_tunnels_with_service", True)),
+        on_toggle_auto_connect=_set_auto_connect_from_ui,
+        get_probe_interval=None,
+        on_set_probe_interval=None,
+        on_discover_hosts=lambda: ui_post_async(_open_discover_hosts_dialog),
+        on_open_settings=lambda: ui_post_async(_open_tunnel_manager_window),
+        on_notify=_notify_tray,
+        lang=lang,
+        stop_adopted=False,
+    )
     items.append(pystray.Menu.SEPARATOR)
-    items.append(pystray.MenuItem(i18n.t("menu_add_target"), on_add_target))
-    items.append(pystray.MenuItem(i18n.t("menu_edit_target"), on_edit_target))
-    items.append(pystray.MenuItem(i18n.t("menu_delete_target"), on_delete_target))
     items.append(pystray.MenuItem(i18n.t("menu_gen_token"), on_generate_token))
-    items.append(pystray.MenuItem(i18n.t("menu_rescan_tokens"), on_rescan_tokens))
     return pystray.Menu(*items)
 
 def status_line():
@@ -1274,7 +1618,7 @@ def check_update_menu(_icon=None, _item=None):
 def _ask_update_choice(download):
     """统一更新弹窗（模板 update_ui）；单独成函数供测试替换，避免真实窗口。"""
     return ui_post(lambda: update_ui.run_download_dialog(
-        download, lang=i18n.current_lang(), app_name=i18n.t("app_name"), log=_log,
+        download, lang=i18n.current_lang(), app_name=i18n.t("app_name"), parent=_ui_root, log=_log,
         icon=_resource_path("resources/icons/default/48.png")))
 
 
@@ -1350,12 +1694,8 @@ def build_menu():
         pystray.MenuItem(i18n.t("menu_ocx_stop"), on_ocx_stop),
         pystray.MenuItem(i18n.t("menu_ocx_restart"), on_ocx_restart),
         pystray.Menu.SEPARATOR,
-        # ⑤ ssh 目标组（蓝本第 5 段：子菜单 + 启停全部 + ☑随启动，同组紧贴不拆段）
+        # ⑤ ssh 目标子菜单（统一接入 tunnel_ui：主机发现、管理窗、批连断与密码推公钥扩展）
         pystray.MenuItem(i18n.t("menu_targets"), build_targets_menu()),
-        pystray.MenuItem(i18n.t("menu_start_all"), on_start_all),
-        pystray.MenuItem(i18n.t("menu_stop_all"), on_stop_all),
-        pystray.MenuItem(i18n.t("menu_tunnels_on_start"), on_toggle_tunnels_on_start,
-                         checked=lambda item: bool(CFG.get("start_tunnels_with_service", True))),
         pystray.Menu.SEPARATOR,
         # ⑥ 打开区
         pystray.MenuItem(i18n.t("menu_open_ocx_dir"), on_open_ocx_dir),
