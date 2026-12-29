@@ -75,7 +75,7 @@ if not defined REMOTE_SHA (
   exit /b 1
 )
 if /i not "%LOCAL_SHA%"=="%REMOTE_SHA%" (
-  echo [ERROR] Local %RELEASE_BRANCH% (%LOCAL_SHA%) != remote (%REMOTE_SHA%).
+  echo [ERROR] Local %RELEASE_BRANCH% %LOCAL_SHA% != remote %REMOTE_SHA%.
   echo [ERROR] Push main and wait for CI green before tagging.
   exit /b 1
 )

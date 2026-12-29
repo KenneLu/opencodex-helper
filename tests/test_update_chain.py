@@ -78,9 +78,10 @@ check("tool log() accepts the template's multi-arg (print) form", _arity_ok, _ar
 M.LATEST_VERSION = None
 os.environ["DIY_TOOL_NO_DIALOG"] = "1"
 _check_kwargs = {}
-def _stub_check_update(version, force=False, repo=None, lang="zh", base_url=None, log=None):
+def _stub_check_update(current_version, force=False, repo=None, lang=None, *,
+                       log=None, base_url=None, allow_web_fallback=True):
     _check_kwargs.update(force=force, lang=lang, has_log=callable(log))
-    return {"newer": True, "latest": "9.9.9", "current": version, "error": ""}
+    return {"newer": True, "latest": "9.9.9", "current": current_version, "error": ""}
 M.update_helper.check_update = _stub_check_update
 M.check_update_menu(_Icon(), None)
 ok = wait_for(lambda: M.LATEST_VERSION == "9.9.9")
@@ -88,6 +89,22 @@ check("newer version cached for the menu", ok, "LATEST_VERSION=%r" % (M.LATEST_V
 check("check_update_menu forwards force=True, lang and log",
       _check_kwargs.get("force") is True and bool(_check_kwargs.get("lang")) and _check_kwargs.get("has_log") is True,
       repr(_check_kwargs))
+
+# ①b _ui_root 缺失时 _show_update_check_dialog 必须抛出异常以便模板回落原生 MessageBoxW
+_saved_ui_post = M.ui_post
+_saved_ui_root = M._ui_root
+M._ui_root = None
+M.ui_post = lambda fn: fn()
+_reraised = False
+try:
+    try:
+        M._show_update_check_dialog("T", "M", "error")
+    except RuntimeError:
+        _reraised = True
+finally:
+    M.ui_post = _saved_ui_post
+    M._ui_root = _saved_ui_root
+check("_show_update_check_dialog raises when _ui_root is None for native fallback", _reraised)
 
 # ② 下载完成 → 缓存返回的脚本路径
 M.PENDING_UPDATE_CMD = None

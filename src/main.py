@@ -1591,12 +1591,12 @@ PENDING_UPDATE_CMD = None
 
 
 def _show_update_check_dialog(title, message, kind="info"):
-    """将检查更新的可见提示封送到唯一 Tk UI 线程（供 update_ui 1.3.0 限频/错误/勿扰兜底调用）。"""
+    """将检查更新的可见提示封送到唯一 Tk UI 线程；Tk 不可用或异常时重新抛出以回落原生 MessageBoxW。"""
     def _popup():
+        if _ui_root is None:
+            raise RuntimeError("tk ui root unavailable")
         from tkinter import messagebox as _mb
-        if kind == "error":
-            _mb.showerror(title, message, parent=_ui_root)
-        elif kind == "warning":
+        if kind in ("error", "warning"):
             _mb.showwarning(title, message, parent=_ui_root)
         else:
             _mb.showinfo(title, message, parent=_ui_root)
@@ -1605,6 +1605,7 @@ def _show_update_check_dialog(title, message, kind="info"):
         ui_post(_popup)
     except Exception as exc:
         _log(f"update check dialog failed: {exc}")
+        raise
 
 
 def check_update_menu(_icon=None, _item=None):

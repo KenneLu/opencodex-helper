@@ -151,7 +151,10 @@ class _StubServiceLink:
 
 
 M.service_link.ServiceLink = _StubServiceLink
-M.update_helper.check_update = lambda version, force=False, repo=None, lang="zh", base_url=None, log=None: {"newer": False, "latest": "", "current": version}
+M.update_helper.check_update = (
+    lambda current_version, force=False, repo=None, lang=None, *, log=None, base_url=None, allow_web_fallback=True:
+    {"newer": False, "latest": "", "current": current_version}
+)
 # update_helper 接线：清 TEMP 残包 + 取上次失败 marker。返回中文串（模板件），工具只用它的真值。
 # 替身签名**照抄生产实现**（J 坑：替身比生产宽容 = 制造假绿）。生产是
 # `sweep_stale_update_dirs(max_age=3600.0)` 与 `pop_failed_update_note(update_dir, log=...)`；
