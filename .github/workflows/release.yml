@@ -81,13 +81,12 @@ jobs:
         run: |
           $pkg = "${{ steps.version.outputs.package }}"
           $version = "${{ steps.version.outputs.version }}"
-          # CI runners have no local opencodex service env, so skip laid-down --smoke here (G3);
+          # CI runners have no local opencodex service env, so omit --smoke-arg here (G3);
           # local preflight.py runs full Tier-1 rehearsal WITH --smoke.
           python src/template/ota_test/run_local_ota_rehearsal.py `
             --tool-dir . `
             --zip "release/$pkg-windows-x64.zip" `
-            --version "$version" `
-            --no-smoke
+            --version "$version"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload artifact
         uses: actions/upload-artifact@v4
