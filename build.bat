@@ -159,6 +159,7 @@ rem (temp-leak-regression half retired with conformance_check.py: the submodule
 rem borrow now pins the shared modules, so the copy-drift/leak audit machine is gone.)
 rem ---------------------------------------------------------------------------
 set "OPENCODEX_HELPER_DATA_DIR=%CD%\build\test-data"
+set "DIY_TOOL_NO_DIALOG=1"
 echo [TEST] tests suite ...
 rem Run temp-gate self-check first so its probe directory is cleaned before saving the baseline.
 "%PY%" tests\temp_gate_selfcheck.py
@@ -359,6 +360,7 @@ exit /b 1
 
 echo.
 echo [DONE] release: %FROZEN_EXE%
+set "DIY_TOOL_NO_DIALOG="
 if defined RUN_AFTER start "" "%FROZEN_EXE%"
 if not defined NOPAUSE pause
 exit /b 0

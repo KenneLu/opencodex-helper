@@ -74,13 +74,20 @@ except TypeError as _exc:
     _arity_ok, _arity_detail = False, str(_exc)
 check("tool log() accepts the template's multi-arg (print) form", _arity_ok, _arity_detail)
 
-# ① 发现新版 → 缓存 LATEST_VERSION
+# ① 发现新版 → 缓存 LATEST_VERSION（模板 update_ui 1.3.0 单飞 + 透传 lang/log/on_dialog）
 M.LATEST_VERSION = None
-M.update_helper.check_update = lambda version, force=False: {
-    "newer": True, "latest": "9.9.9", "current": version}
+os.environ["DIY_TOOL_NO_DIALOG"] = "1"
+_check_kwargs = {}
+def _stub_check_update(version, force=False, repo=None, lang="zh", base_url=None, log=None):
+    _check_kwargs.update(force=force, lang=lang, has_log=callable(log))
+    return {"newer": True, "latest": "9.9.9", "current": version, "error": ""}
+M.update_helper.check_update = _stub_check_update
 M.check_update_menu(_Icon(), None)
 ok = wait_for(lambda: M.LATEST_VERSION == "9.9.9")
 check("newer version cached for the menu", ok, "LATEST_VERSION=%r" % (M.LATEST_VERSION,))
+check("check_update_menu forwards force=True, lang and log",
+      _check_kwargs.get("force") is True and bool(_check_kwargs.get("lang")) and _check_kwargs.get("has_log") is True,
+      repr(_check_kwargs))
 
 # ② 下载完成 → 缓存返回的脚本路径
 M.PENDING_UPDATE_CMD = None

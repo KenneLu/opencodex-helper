@@ -3,6 +3,12 @@
 All notable changes to opencodex-helper are documented here.
 The tagging convention matches the versions in this file.
 
+## Unreleased
+
+- **公共模板升级至 `diy-tool-kit v1.1.1`（更新防限频抗勿扰 + 单源打包 + 本地真包 OTA 预演与预检）**：
+  - 托盘与启动更新检查透传 `lang` 与 `log`（享受模板 `ETag` 304 免扣配额、限频冷却短路与公开页面兜底）；`check_update_menu` 接入 `update_ui 1.3.0` 单飞防重入与线程安全 `on_dialog` 兜底提示；
+  - 补齐标准 `release.bat` 预检发版脚本；`.github/workflows/release.yml` 切换为模板单源打包 `package_release.py`（`--layout nested`）并纳入第一档本地真包 OTA 预演与 PowerShell 退出码守卫；测试与构建注入 `DIY_TOOL_NO_DIALOG=1`。
+
 ## 1.2.14
 - **接入 `diy-tool-kit v1.0.1` 统一 OpenSSH 隧道编排与发现导入**：推进 `src/template` 借条至 `8cd6362`（`tunnel_kit 0.4.0` / `tunnel_ui 1.1.0` / `icons 2.2.0`），新增薄壳 `src/tunnel_manager.py` 复用 `TunnelManager`、系统全路径 OpenSSH 命令行与 `~/.ssh/config` 主机发现/免密连通测试/一键导入，同时保留 `bin/plink.exe` 作为受登记的密码兜底与一键推公钥专属扩展，并始终执行 `stop_adopted=False`（仅终止本助手持有的 OWNED 句柄）。
 - **常驻 Tk 队列泵与统一托盘/管理窗交互**：将唯一 `ocx-ui` 线程升级为常驻隐藏 `tk.Tk()` + 25ms `after` 队列泵（保留同步 `ui_post` 并新增非阻塞 `ui_post_async` 消除弹窗后台回调死锁）；托盘「ssh 目标」子菜单切换为 `tunnel_ui.build_tunnel_menu_items`（收敛原顶层重复项，保留底部密码推公钥入口），支持直达主机发现弹窗与按需单实例 `TunnelTabFrame` 管理窗，`_menu_signature()` 并入 `menu_signature_part()`，`monitor_loop` 升级为先探后等 + 即时唤醒。

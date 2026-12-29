@@ -21,6 +21,7 @@ jobs:
     runs-on: windows-latest
     env:
       PYTHONUTF8: "1"
+      DIY_TOOL_NO_DIALOG: "1"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -59,44 +60,35 @@ jobs:
         shell: cmd
         run: build.bat norun nopause nosmoke
 
-      - name: Package zip (OTA layout + PE version gates)
+      - name: Package zip (single-source OTA layout + PE version + SHA-256 gate)
         shell: pwsh
         run: |
           $pkg = "${{ steps.version.outputs.package }}"
           $version = "${{ steps.version.outputs.version }}"
           $appId = "${{ steps.version.outputs.app_id }}"
-          $dir = "release/$pkg"
-          # Stable paths: zip inner folder is the APP_ID, never the version.
-          $stageRoot = Join-Path ([System.IO.Path]::GetTempPath()) "ota-stage-$pkg"
-          $stage = Join-Path $stageRoot $appId
-          if (Test-Path $stageRoot) { Remove-Item $stageRoot -Recurse -Force }
-          New-Item -ItemType Directory -Path $stage -Force | Out-Null
-          Copy-Item -Path "$dir/*" -Destination $stage -Recurse -Force
-          $zip = "release/$pkg-windows-x64.zip"
-          Compress-Archive -Path $stage -DestinationPath $zip
-          Remove-Item $stageRoot -Recurse -Force
-          # OTA layout gate + PE version gate: fail before publishing.
-          Add-Type -AssemblyName System.IO.Compression.FileSystem
-          $archive = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $zip).Path)
-          try {
-            $tops = @($archive.Entries | ForEach-Object { ($_.FullName -split '/')[0] } | Sort-Object -Unique)
-            if ($tops.Count -ne 1 -or $tops[0] -ne $appId) {
-              throw "OTA layout gate: zip top-level = [$($tops -join ', ')], expected [$appId] (stable, no version)"
-            }
-            if (-not ($archive.Entries | Where-Object { $_.FullName -eq "$appId/opencodex-helper.exe" })) {
-              throw "OTA layout gate: $appId/opencodex-helper.exe missing from zip"
-            }
-          } finally {
-            $archive.Dispose()
-          }
-          $fv = (Get-Item "$dir/opencodex-helper.exe").VersionInfo.FileVersion
-          if (-not $fv -or -not $fv.StartsWith($version)) {
-            throw "PE version gate: FileVersion='$fv', expected '$version' (embed via --version-file)"
-          }
-          Get-FileHash $zip -Algorithm SHA256 |
-            ForEach-Object { "$($_.Hash)  $pkg-windows-x64.zip" } |
-            Set-Content "release/$pkg-windows-x64.zip.sha256"
+          python src/template/build_release/package_release.py `
+            --tool-dir . `
+            --source-dir "release/$pkg" `
+            --output-zip "release/$pkg-windows-x64.zip" `
+            --app-id "$appId" `
+            --version "$version" `
+            --layout nested
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem release | Format-Table Name, Length
+
+      - name: Tier-1 local loopback OTA rehearsal against packaged zip
+        shell: pwsh
+        run: |
+          $pkg = "${{ steps.version.outputs.package }}"
+          $version = "${{ steps.version.outputs.version }}"
+          # CI runners have no local opencodex service env, so skip laid-down --smoke here (G3);
+          # local preflight.py runs full Tier-1 rehearsal WITH --smoke.
+          python src/template/ota_test/run_local_ota_rehearsal.py `
+            --tool-dir . `
+            --zip "release/$pkg-windows-x64.zip" `
+            --version "$version" `
+            --no-smoke
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
@@ -117,3 +109,4 @@ jobs:
           $notes = "Windows package: unpack and run ``opencodex-helper.exe``. In-app updates pick this zip up directly."
           gh release create $tag "release/$pkg-windows-x64.zip" "release/$pkg-windows-x64.zip.sha256" `
             --title "$pkg" --notes $notes
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
