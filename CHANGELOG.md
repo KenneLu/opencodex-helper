@@ -3,9 +3,9 @@
 All notable changes to opencodex-helper are documented here.
 The tagging convention matches the versions in this file.
 
-## Unreleased
+## 1.2.15
 
-- **公共模板升级至 `diy-tool-kit v1.1.1`（更新防限频抗勿扰 + 单源打包 + 本地真包 OTA 预演与预检）**：
+- **公共模板升级至 `diy-tool-kit v1.1.2`（更新防限频抗勿扰 + 单源打包 + 本地真包 OTA 预演与预检）**：
   - 托盘与启动更新检查透传 `lang` 与 `log`（享受模板 `ETag` 304 免扣配额、限频冷却短路与公开页面兜底）；`check_update_menu` 接入 `update_ui 1.3.0` 单飞防重入与线程安全 `on_dialog` 兜底提示；
   - 补齐标准 `release.bat` 预检发版脚本；`.github/workflows/release.yml` 切换为模板单源打包 `package_release.py`（`--layout nested`）并纳入第一档本地真包 OTA 预演与 PowerShell 退出码守卫；测试与构建注入 `DIY_TOOL_NO_DIALOG=1`。
 
